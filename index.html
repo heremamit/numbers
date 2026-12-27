@@ -102,10 +102,13 @@
     <button data-digit="16">16</button><button data-digit="17">17</button><button data-digit="18">18</button><button data-digit="19">19</button><button data-digit="20">20</button>
   </div>
   <div id="shapes">
-    <button data-shape="rectangle"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" /></svg>Rectangle</button>
+    <button data-shape="square"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" /></svg>Square</button>
+    <button data-shape="rectangle"><svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" /></svg>Rectangle</button>
+    <button data-shape="circle"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5" /></svg>Circle</button>
     <button data-shape="triangle"><svg viewBox="0 0 24 24"><polygon points="12,3 22,20 2,20" /></svg>Triangle</button>
     <button data-shape="pentagon"><svg viewBox="0 0 24 24"><polygon points="12,2.5 21.5,9.4 17.9,20.6 6.1,20.6 2.5,9.4" /></svg>Pentagon</button>
     <button data-shape="hexagon"><svg viewBox="0 0 24 24"><polygon points="12,2 20.7,7 20.7,17 12,22 3.3,17 3.3,7" /></svg>Hexagon</button>
+    <button data-shape="star"><svg viewBox="0 0 24 24"><polygon points="12,2 14.6,8.6 21.5,8.9 16.1,13.3 17.9,20.1 12,16.2 6.1,20.1 7.9,13.3 2.5,8.9 9.4,8.6" /></svg>Star</button>
   </div>
   <div id="home">
     <h1>What shall we draw? ✏️</h1>
@@ -2618,7 +2621,7 @@
     // ---------- game state ----------
     const HOLD = 1.4, WRONG = 1.5, MORPH = 3.0, SETTLE = 0.7;
     let current = null;   // active SHAPES entry
-    let phase = 'idle';   // idle | ask | wrong | hold | morph | settle | done
+    let phase = 'idle';   // idle | ask | wrong | hold | morph | settle | done (shapes: shape instead of ask/wrong)
     let phaseTime = 0;
     let now = 0;
     const statusEl = document.getElementById('status');
@@ -3684,7 +3687,8 @@
     }
 
     // ---------- shapes game: closed outlines, one straight stroke per side so every corner gets a dot ----------
-    // Built like the digits (same glossy gradient tubes, rounded corners) and about the same size.
+    // The drawn outline is built like the digits (same glossy gradient tubes, rounded corners, about the same
+    // size) and, like a number, it then breaks into particles that fly into the object it looks like.
     const SHAPE_R = 0.24;
     const V = (x, y) => new THREE.Vector3(x, y, 0);
     const outline = (corners) => corners.map((c, i) => new THREE.LineCurve3(c, corners[(i + 1) % corners.length]));
@@ -3693,18 +3697,316 @@
       const a = Math.PI / 2 + (i / n) * Math.PI * 2;
       return V(Math.cos(a) * r, cy + Math.sin(a) * r);
     });
+    // circle: one round stroke, starting at the top heading left (like the 0)
+    const circlePts = [];
+    for (let a = 90; a <= 450; a += 6) {
+      const r = THREE.MathUtils.degToRad(a);
+      circlePts.push(V(Math.cos(r) * 1.4, Math.sin(r) * 1.4));
+    }
+    // star: five points with the inner corners between them, first point at the top
+    const starCorners = Array.from({ length: 10 }, (_, i) => {
+      const a = Math.PI / 2 + (i / 10) * Math.PI * 2, r = i % 2 ? 0.62 : 1.55;
+      return V(Math.cos(a) * r, -0.1 + Math.sin(a) * r);
+    });
     const SIDE_WORDS = { 3: 'three', 4: 'four', 5: 'five', 6: 'six' };
+    const againShape = (msg) => `${msg} Pick another shape!`;
+    const shapeSfx = guard({
+      chomp() { // two crunchy bites
+        tone({ f: 140, f2: 70, dur: 0.12, gain: 0.25 });
+        noise({ filter: 'bandpass', f: 1500, q: 1.5, dur: 0.1, gain: 0.35 });
+        noise({ filter: 'bandpass', f: 1000, q: 1.5, dur: 0.12, gain: 0.3, at: 0.14 });
+      },
+      knock() { // knuckles on wood
+        tone({ f: 170, f2: 85, dur: 0.13, gain: 0.5 });
+        noise({ f: 800, dur: 0.05, gain: 0.3 });
+      },
+      creak: () => tone({ type: 'sawtooth', f: 230, f2: 410, dur: 1.3, gain: 0.025, attack: 0.4 }),
+      boing: () => tone({ type: 'triangle', f: 160, f2: 520, dur: 0.3, gain: 0.2 }),
+      twinkle: () => [1568, 2093, 2637, 3136].forEach((f, i) => tone({ type: 'triangle', f, dur: 0.35, gain: 0.05, at: i * 0.07 })),
+    });
+    // a flat outline [[x, y], ...] pushed out along z, from z0 by depth
+    const slab = (pts, z0, depth, extra = {}) => new THREE.ExtrudeGeometry(
+      new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y))), { depth, bevelEnabled: false, ...extra }).translate(0, 0, z0);
+
+    // triangle → a slice of pizza standing on its crust; the tip and the middle are separate so they can be eaten
+    const pizzaSlice = (() => {
+      const TOP = 1.45, BASE = -1.15, W = 1.5;
+      const half = (y) => (W * (TOP - y)) / (TOP - BASE);
+      const band = (y0, y1, z0, depth) => {
+        const w0 = half(y0), w1 = half(y1);
+        return slab(w1 < 0.02 ? [[-w0, y0], [w0, y0], [0, y1]] : [[-w0, y0], [w0, y0], [w1, y1], [-w1, y1]], z0, depth);
+      };
+      const PEPPERONI = [[-0.55, -0.7], [0.5, -0.55], [0, -0.78], [-0.15, 0.1], [0.3, 0.35], [0, 0.95]];
+      const parts = [];
+      [[BASE, -0.25], [-0.25, 0.6, 'middle'], [0.6, TOP, 'tip']].forEach(([y0, y1, name]) => {
+        parts.push({ share: 0.2, color: C(0xffc93c), m: { roughness: 0.45, clearcoat: 0.4, clearcoatRoughness: 0.4 }, name, geo: band(y0, y1, 0, 0.1) }); // cheese
+        parts.push({ share: 0.05, color: C(0xe9b872), m: MATTE, name, geo: band(y0, y1, -0.12, 0.12) }); // dough
+        parts.push({ share: 0.035, color: C(0xb3261e), m: { roughness: 0.5 }, name, geos: PEPPERONI.filter(([, y]) => y >= y0 && y < y1)
+          .map(([x, y]) => new THREE.CylinderGeometry(0.2, 0.2, 0.04, 24).rotateX(Math.PI / 2).translate(x, y, 0.12)) });
+      });
+      parts.push({ share: 0.145, color: C(0xc8803a), m: { roughness: 0.7 }, geos: [ // crust
+        rod([-W - 0.1, BASE, 0], [W + 0.1, BASE, 0], 0.2),
+        ...[-1, 1].map((s) => new THREE.SphereGeometry(0.2, 16, 12).translate(s * (W + 0.1), BASE, 0)),
+      ] });
+      return buildModel(parts);
+    })();
+
+    // square → a wrapped present; the lid (with the bow) pops off
+    const GIFT = { roughness: 0.4, clearcoat: 0.5, clearcoatRoughness: 0.3 }, RIBBON = { roughness: 0.35, metalness: 0.3 };
+    const giftBox = buildModel([
+      { share: 0.45, color: C(0xe23b4a), m: GIFT, geo: new RoundedBoxGeometry(2.2, 1.9, 1.6, 3, 0.05).translate(0, -0.25, 0) },
+      { share: 0.1, color: C(0xffd23f), m: RIBBON, geos: [new THREE.BoxGeometry(0.36, 1.92, 1.62), new THREE.BoxGeometry(2.22, 1.92, 0.36)].map((g) => g.translate(0, -0.25, 0)) },
+      { share: 0.2, color: C(0xe23b4a), m: GIFT, name: 'lid', geo: new RoundedBoxGeometry(2.36, 0.4, 1.76, 3, 0.05).translate(0, 0.9, 0) },
+      { share: 0.08, color: C(0xffd23f), m: RIBBON, name: 'lid', geos: [new THREE.BoxGeometry(0.37, 0.42, 1.78), new THREE.BoxGeometry(2.38, 0.42, 0.37)].map((g) => g.translate(0, 0.9, 0)) },
+      { share: 0.17, color: C(0xffd23f), m: RIBBON, name: 'lid', geos: [ // the bow
+        ...[-1, 1].map((s) => new THREE.TorusGeometry(0.28, 0.08, 12, 32).rotateZ(s * 0.6).translate(s * 0.28, 1.36, 0)),
+        new THREE.SphereGeometry(0.14, 16, 12).translate(0, 1.18, 0),
+      ] },
+    ]);
+
+    // rectangle (upright) → a front door in its frame, swinging open on its hinges; warm light inside
+    const doorGlow = new THREE.MeshStandardMaterial({ color: 0xffe2a8, emissive: 0xffb347, emissiveIntensity: 0.7, roughness: 0.9 });
+    const frontDoor = buildModel([
+      { share: 0.5, color: C(0xc0392b), m: PAINTED, name: 'door', geo: new THREE.BoxGeometry(1.9, 2.9, 0.14) },
+      { share: 0.12, color: C(0x9e2b20), m: PAINTED, name: 'door', geos: [0.65, -0.65].map((y) => new THREE.BoxGeometry(1.3, 1.05, 0.04).translate(0, y, 0.08)) },
+      { share: 0.05, color: C(0xd4a017), m: BRASS, name: 'door', geo: new THREE.SphereGeometry(0.11, 20, 14).translate(0.68, -0.05, 0.17) }, // knob
+      { share: 0.28, color: C(0xf2efe8), m: PAINTED, geos: [ // frame
+        ...[-1, 1].map((s) => new THREE.BoxGeometry(0.2, 3.2, 0.36).translate(s * 1.05, 0.05, 0)),
+        new THREE.BoxGeometry(2.3, 0.2, 0.36).translate(0, 1.55, 0),
+      ] },
+      { share: 0.05, color: C(0x9aa0a6), m: MATTE, geo: new THREE.BoxGeometry(2.6, 0.12, 0.9).translate(0, -1.51, 0.2) }, // doorstep
+      { color: C(0xffe2a8), material: doorGlow, geo: new THREE.BoxGeometry(1.9, 2.9, 0.04).translate(0, 0, -0.2) }, // inside, seen once it opens
+    ]);
+    setPivot(frontDoor.named.door, -0.95, 0, 0); // hinges on the left
+
+    // pentagon → a little house: walls, roof, chimney, door and two windows that light up at dusk
+    const windowMat = new THREE.MeshStandardMaterial({ color: 0x8fb8d8, emissive: 0xffc861, emissiveIntensity: 0, roughness: 0.2 });
+    const littleHouse = buildModel([
+      { share: 0.42, color: C(0xf3e0b5), m: MATTE, geo: new THREE.BoxGeometry(2.0, 1.6, 1.6).translate(0, -0.5, 0) },
+      { share: 0.33, color: C(0xb5452f), m: { roughness: 0.7 }, geo: slab([[-1.5, 0.3], [1.5, 0.3], [0, 1.4]], -0.95, 1.9) },
+      { share: 0.05, color: C(0x8a4b2b), m: MATTE, geo: new THREE.BoxGeometry(0.3, 0.6, 0.3).translate(0.75, 1.05, -0.3) },
+      { share: 0.1, color: C(0x6e4320), m: WOOD, geo: new THREE.BoxGeometry(0.5, 0.9, 0.06).translate(0, -0.85, 0.81) },
+      { share: 0.1, color: C(0x8fb8d8), material: windowMat, geos: [-0.6, 0.6].map((x) => new THREE.BoxGeometry(0.45, 0.45, 0.06).translate(x, -0.3, 0.81)) },
+      { color: C(0xffffff), m: PAINTED, geos: [-0.6, 0.6].flatMap((x) => [ // window crosses
+        new THREE.BoxGeometry(0.05, 0.47, 0.08).translate(x, -0.3, 0.81), new THREE.BoxGeometry(0.47, 0.05, 0.08).translate(x, -0.3, 0.81),
+      ]) },
+    ]);
+    const houseLight = new THREE.PointLight(0xffc861, 0, 6);
+    houseLight.position.set(0, -0.3, 1.5);
+    littleHouse.group.add(houseLight);
+
+    // hexagon → a honeycomb: seven wax cells full of honey, and a bee buzzing round it
+    const honeycomb = (() => {
+      const R = 0.5, D = 0.6, step = R * Math.sqrt(3);
+      const cells = [[0, 0], ...Array.from({ length: 6 }, (_, i) => [Math.cos((i * Math.PI) / 3) * step, Math.sin((i * Math.PI) / 3) * step])];
+      const hex = (r, depth, x, y, z) => new THREE.CylinderGeometry(r, r, depth, 6).rotateX(Math.PI / 2).translate(x, y, z); // pointy top, like the drawn one
+      const HONEY = { roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05 };
+      return buildModel([
+        { share: 0.6, color: C(0xe8b04a), m: { roughness: 0.6 }, geos: cells.map(([x, y]) => hex(R * 0.97, D, x, y, 0)) },
+        { share: 0.36, color: C(0xffa600), m: HONEY, geos: cells.map(([x, y]) => hex(R * 0.78, 0.06, x, y, D / 2)) },
+        { share: 0.04, color: C(0xffa600), m: HONEY, geos: [[-0.45, -0.95], [0.5, -0.35], [0.05, -0.4]].map(([x, y]) =>
+          new THREE.SphereGeometry(0.07, 12, 8).scale(1, 1.8, 0.6).translate(x, y, D / 2 + 0.03)) }, // drips
+      ]);
+    })();
+    const bee = (() => {
+      const g = new THREE.Group();
+      const yellow = makeMat(C(0xffd23f), { roughness: 0.5 }), black = makeMat(C(0x141414), { roughness: 0.4 });
+      const stripe = (x) => {
+        const r = 0.165 * Math.sqrt(1 - (x / 0.224) ** 2);
+        return solid(new THREE.CylinderGeometry(r, r, 0.05, 20).rotateZ(Math.PI / 2).translate(x, 0, 0), black);
+      };
+      g.add(
+        solid(new THREE.SphereGeometry(0.16, 20, 14).scale(1.4, 1, 1), yellow),
+        ...[-0.08, 0.06].map(stripe),
+        solid(new THREE.SphereGeometry(0.11, 16, 12).translate(0.28, 0.02, 0), black), // head (faces +x)
+        solid(new THREE.ConeGeometry(0.04, 0.1, 10).rotateZ(Math.PI / 2).translate(-0.27, 0, 0), black), // sting
+      );
+      const wingMat = new THREE.MeshStandardMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, roughness: 0.1 });
+      g.userData.wings = [-1, 1].map((s) => {
+        const w = new THREE.Mesh(new THREE.SphereGeometry(0.13, 12, 8).scale(0.8, 0.2, 1).translate(-0.03, 0, s * 0.13), wingMat);
+        w.position.y = 0.15;
+        w.userData.side = s;
+        g.add(w);
+        return w;
+      });
+      g.scale.setScalar(1.4);
+      g.visible = false;
+      honeycomb.group.add(g);
+      return g;
+    })();
+
+    // circle → a striped beach ball
+    const BEACH_R = 1.35;
+    const beachBall = buildModel([0xe23b4a, 0xffffff, 0x2fb4ff, 0xffd23f, 0x35c46a, 0xff7a14].map((hex, i) => ({
+      share: 1 / 6, color: C(hex), m: { roughness: 0.35, clearcoat: 0.6, clearcoatRoughness: 0.2 },
+      geo: new THREE.SphereGeometry(BEACH_R, 12, 24, (i * Math.PI) / 3, Math.PI / 3),
+    })));
+
+    // star → a shiny gold star that floats up, spins and glows
+    const starMat = new THREE.MeshStandardMaterial({ color: 0xffc627, metalness: 1, roughness: 0.22, emissive: 0xffa21a, emissiveIntensity: 0 });
+    const goldStar = buildModel([{
+      share: 1, color: C(0xffc627), material: starMat,
+      geo: slab(starCorners.map((v) => [v.x, v.y]), -0.15, 0.3, { bevelEnabled: true, bevelThickness: 0.1, bevelSize: 0.06, bevelSegments: 3 }),
+    }]);
+    const starLight = new THREE.PointLight(0xffd27a, 0, 8);
+    goldStar.group.add(starLight);
+
+    // Each shape: its outline (corners, or strokes), the object it becomes, where that object rests, and what it
+    // does once it lands, in the same form as the numbers' SHAPES entries, so the same morph runs them.
     const POLYGONS = {
-      rectangle: { sides: 4, looks: 'a door', corners: [V(-1.45, 0.95), V(-1.45, -0.95), V(1.45, -0.95), V(1.45, 0.95)] },
-      triangle: { sides: 3, looks: 'a slice of pizza', corners: [V(0, 1.45), V(-1.5, -1.15), V(1.5, -1.15)] },
-      pentagon: { sides: 5, looks: 'a little house', corners: regular(5, 1.5, -0.1) },
-      hexagon: { sides: 6, looks: 'a honeycomb', corners: regular(6, 1.45) },
+      square: {
+        sides: 4, looks: 'a present', corners: [V(-1.25, 1.25), V(-1.25, -1.25), V(1.25, -1.25), V(1.25, 1.25)],
+        model: giftBox, restY: GROUND_Y + 1.2,
+        reset() {
+          giftBox.named.lid.position.set(0, 0, 0);
+          giftBox.named.lid.rotation.set(0, 0, 0);
+        },
+        enter() { this.round = -1; status('A present! What is inside? 🎁'); },
+        update(dt, t) {
+          // every 5 s it wiggles, faster and faster... then the lid pops off with a burst of confetti
+          const c = t % 5, round = Math.floor(t / 5), lid = giftBox.named.lid;
+          if (round !== this.round) { this.round = round; this.popped = this.lidDown = false; this.nextTap = 0.2; }
+          if (c < 1.6) {
+            stage.rotation.z = Math.sin(c * 30) * 0.05 * (c / 1.6);
+            if (c > this.nextTap) { this.nextTap = c + 0.45 - c * 0.2; sfx.tap(); }
+            return;
+          }
+          stage.rotation.z = 0;
+          const f = Math.min(1, (c - 1.6) / 1.3);
+          lid.position.y = 2.2 * 4 * f * (1 - f);
+          lid.rotation.y = Math.PI * 2 * f;
+          if (!this.popped) {
+            this.popped = true;
+            sfx.pop(8);
+            sfx.chime();
+            stage.updateMatrixWorld(true);
+            confetti.burst(stage.localToWorld(new THREE.Vector3(0, 0.8, 0)));
+            if (round === 0) { sfx.clap(); status(againShape('Surprise! 🎁🎉')); }
+          }
+          if (f === 1 && !this.lidDown) { this.lidDown = true; sfx.tap(); }
+        },
+      },
+      rectangle: {
+        sides: 4, looks: 'a door', corners: [V(-0.95, 1.45), V(-0.95, -1.45), V(0.95, -1.45), V(0.95, 1.45)],
+        model: frontDoor, restY: GROUND_Y + 1.57,
+        reset() { frontDoor.named.door.rotation.set(0, 0, 0); },
+        enter() { this.knocks = 0; this.creaked = this.welcomed = false; status('A door! Knock knock... 🚪'); },
+        update(dt, t) {
+          const KNOCKS = [0.6, 0.95, 1.3];
+          if (this.knocks < 3 && t >= KNOCKS[this.knocks]) { this.knocks++; shapeSfx.knock(); }
+          if (t < 2.2) return;
+          if (!this.creaked) { this.creaked = true; shapeSfx.creak(); status('Who is there? 🤔'); }
+          const f = easeInOut(clamp((t - 2.2) / 1.6, 0, 1));
+          frontDoor.named.door.rotation.y = -1.35 * f; // swings out towards us
+          if (f === 1 && !this.welcomed) { this.welcomed = true; sfx.chime(); status(againShape('The door is open! Come in! 🚪')); }
+        },
+      },
+      circle: {
+        looks: 'a ball', fact: 'It is round, with no corners!', strokes: [new THREE.CatmullRomCurve3(circlePts)],
+        model: beachBall, restY: GROUND_Y + BEACH_R,
+        enter() { this.hops = 0; status('A beach ball! 🏖️'); },
+        update(dt, t) {
+          // it bounces on the grass, squashing a little each time it lands, and spins as it goes
+          const P = 0.9, f = (t % P) / P, hops = Math.floor(t / P);
+          const squash = f < 0.08 ? (1 - f / 0.08) * 0.12 : 0;
+          stage.position.y = this.restY + 1.3 * 4 * f * (1 - f) - BEACH_R * squash;
+          stage.scale.set(1 + squash, 1 - squash, 1 + squash);
+          stage.rotation.y += dt * 1.5;
+          if (hops !== this.hops) {
+            this.hops = hops;
+            shapeSfx.boing();
+            if (hops === 2) status(againShape('Boing, boing, boing! 🏖️'));
+          }
+        },
+      },
+      triangle: {
+        sides: 3, looks: 'a slice of pizza', corners: [V(0, 1.45), V(-1.5, -1.15), V(1.5, -1.15)],
+        model: pizzaSlice, restY: GROUND_Y + 1.35,
+        reset() { pizzaSlice.named.tip.visible = pizzaSlice.named.middle.visible = true; },
+        enter() { this.bites = 0; this.yum = false; status('A yummy slice of pizza! 🍕'); },
+        update(dt, t) {
+          // eaten bite by bite from the tip: chomp... chomp... yum!
+          const BITES = [1.6, 2.8];
+          if (this.bites < 2 && t >= BITES[this.bites]) {
+            pizzaSlice.named[this.bites ? 'middle' : 'tip'].visible = false;
+            this.bites++;
+            shapeSfx.chomp();
+            status(this.bites === 1 ? 'Chomp! 😋' : 'Chomp, chomp! 😋');
+          }
+          const since = this.bites ? t - BITES[this.bites - 1] : 1;
+          stage.rotation.z = since < 0.5 ? Math.sin(since * 25) * 0.04 * (1 - since / 0.5) : 0; // a wobble after each bite
+          if (this.bites === 2 && !this.yum && t > 3.6) { this.yum = true; sfx.yum(); status(againShape('Yum! That was a tasty pizza! 🍕')); }
+        },
+      },
+      pentagon: {
+        sides: 5, looks: 'a little house', corners: regular(5, 1.5, -0.1),
+        model: littleHouse, restY: GROUND_Y + 1.3,
+        reset() { windowMat.emissiveIntensity = 0; houseLight.intensity = 0; },
+        enter() { envTarget = ENV.dusk; this.lit = false; this.puff = 0; status('A little house! 🏠'); },
+        update(dt, t) {
+          if (t > this.puff) { this.puff = t + 0.2; emitSmoke(stage.position.x + 0.75, stage.position.y + 1.4, 1, true); } // chimney smoke
+          if (!this.lit && t > 1.5) {
+            this.lit = true;
+            windowMat.emissiveIntensity = 1.5;
+            houseLight.intensity = 4;
+            sfx.click();
+            sfx.chime();
+            status(againShape('The lights are on! Home sweet home! 🏠'));
+          }
+        },
+      },
+      hexagon: {
+        sides: 6, looks: 'a honeycomb', corners: regular(6, 1.45),
+        model: honeycomb, restY: GROUND_Y + 1.24,
+        reset() { bee.visible = false; },
+        enter() {
+          bee.visible = true;
+          this.buzz = loops.motor();
+          this.buzz.setPitch(190);
+          this.told = false;
+          status('A honeycomb full of honey! 🍯');
+        },
+        update(dt, t) {
+          // a bee buzzes round and round the comb, louder as it comes to the front
+          const a = t * 1.1;
+          bee.position.set(Math.sin(a) * 1.9, 0.3 + Math.sin(a * 2) * 0.7, 0.3 + Math.cos(a) * 0.9);
+          bee.rotation.y = Math.atan2(0.9 * Math.sin(a), 1.9 * Math.cos(a)); // faces the way it flies
+          bee.userData.wings.forEach((w) => { w.rotation.x = w.userData.side * Math.sin(t * 50) * 0.6; });
+          this.buzz.set(0.05 + (0.05 * (bee.position.z + 0.6)) / 1.8, 0.1);
+          if (!this.told && t > 2.5) { this.told = true; sfx.yum(); status(againShape('Buzz buzz! The bee loves honey! 🐝')); }
+        },
+      },
+      star: {
+        looks: 'a star in the sky', fact: 'It has five points!', corners: starCorners,
+        model: goldStar, restY: GROUND_Y + 1.42,
+        reset() { starMat.emissiveIntensity = 0; starLight.intensity = 0; },
+        enter() { this.told = false; this.nextTwinkle = 0.5; status('A shiny gold star! ⭐'); },
+        update(dt, t) {
+          // it floats up into the sky, spinning faster and glowing, and twinkles
+          const k = easeInOut(clamp((t - 0.4) / 2, 0, 1));
+          stage.position.y = this.restY + k * 1.5 + Math.sin(t * 2) * 0.08 * k;
+          stage.rotation.y += dt * (0.4 + 2 * k);
+          starMat.emissiveIntensity = k * (0.45 + 0.25 * Math.sin(t * 6));
+          starLight.intensity = k * 6;
+          if (t > this.nextTwinkle) { this.nextTwinkle = t + 1.2; shapeSfx.twinkle(); }
+          if (!this.told && k === 1) {
+            this.told = true;
+            sfx.chime();
+            confetti.burst(stage.position.clone());
+            status(againShape('Twinkle, twinkle, little star! ✨'));
+          }
+        },
+        lookY: () => 0.3,
+      },
     };
     for (const [name, s] of Object.entries(POLYGONS)) {
       s.name = name;
-      s.strokes = outline(s.corners);
-      s.solid = buildDigit(s.strokes, SHAPE_R).group;
-      stage.add(s.solid);
+      s.strokes ??= outline(s.corners);
+      s.fact ??= `It has ${SIDE_WORDS[s.sides]} sides!`;
+      s.digit = buildDigit(s.strokes, SHAPE_R); // the drawn outline as a solid; its particles fly into the object
+      s.digit.points.sort((a, b) => b.p.y - a.p.y);
+      s.model.points.sort((a, b) => b.p.y - a.p.y);
+      stage.add(s.digit.group, s.model.group);
     }
 
     function clearStage() {
@@ -3715,8 +4017,10 @@
         s.reset?.();
       }
       for (const s of Object.values(POLYGONS)) {
-        s.solid.visible = false;
-        s.solid.scale.setScalar(1);
+        s.digit.group.visible = false;
+        s.digit.group.scale.setScalar(1);
+        s.model.group.visible = false;
+        s.reset?.();
       }
       for (const o of [particles, kidGroup, soundGroup, santa, snowfall, golfBall, golf.pivot, confetti.points]) o.visible = false;
       resetFigure(santa);
@@ -3742,21 +4046,22 @@
       ask(`${KID_NAME}, which number is this?`);
     }
 
-    // a finished shape pops in at the centre like a number does, then gets named and cheered
-    const SHAPE_HOP = 1.4; // seconds after the pop-in: happy hop + confetti
-    let shownShape = null; // { shape, cheered } while phase === 'shape'
+    // a finished shape pops in at the centre like a number does and gets named and cheered (phase 'shape');
+    // then, with no quiz, it goes on like a correctly named number: hop, particles, the object
+    const SHAPE_SHOW = 2.0; // seconds the solid shape is shown before it hops and transforms
     function startShape(shape) {
       clearStage();
-      current = null;
-      shownShape = { shape, cheered: false };
-      shape.solid.visible = true;
-      shape.solid.scale.setScalar(0.6);
+      current = shape;
+      loadMorph(shape.digit.points, shape.model.points);
+      material.uniforms.uProgress.value = 0;
+      shape.digit.group.visible = true;
+      shape.digit.group.scale.setScalar(0.6);
       phase = 'shape';
       phaseTime = 0;
       sfx.chime();
       sfx.clap();
       status(`Yes! A ${shape.name}! 🎉`);
-      say(`Well done, ${KID_NAME}! This is a ${shape.name}. It has ${SIDE_WORDS[shape.sides]} sides!`);
+      say(`Well done, ${KID_NAME}! This is a ${shape.name}. ${shape.fact} Now watch!`);
     }
 
     // ---------- connect-the-dots: dots are laid along each number's strokes (DIGIT_STROKES), projected to the screen ----------
@@ -3840,7 +4145,7 @@
       return touched.sort((d1, d2) => near(d1, p) - near(d2, p));
     }
 
-    const busy = () => ['ask', 'wrong', 'hold', 'morph', 'settle'].includes(phase);
+    const busy = () => ['ask', 'wrong', 'hold', 'morph', 'settle', 'shape'].includes(phase);
 
     // ---------- spoken hint when a number is picked (browser text-to-speech) ----------
     const KID_NAME = 'Advik';
@@ -4214,7 +4519,7 @@
       quiz.talking = false;
       flagWrong(false);
       clearStage();
-      current = shownShape = null;
+      current = null;
       phase = 'idle';
       homeCamera();
       activeDigit = activeShape = activeStrokes = null;
@@ -4323,18 +4628,16 @@
       } else if (phase === 'done') {
         current.update(dt, phaseTime);
       } else if (phase === 'shape') {
-        // a drawn shape pops in at the centre and breathes, just like a finished number,
-        // then does a happy hop with a burst of confetti
+        // a drawn shape pops in at the centre and breathes, just like a finished number; then a burst of
+        // confetti and on to 'hold' (happy hop), which breaks it into particles that become its object
         const pop = lerp(0.6, 1, easeOutBack(Math.min(1, phaseTime / 0.35)));
-        const h = (phaseTime - SHAPE_HOP) / 0.4;
-        const hop = h > 0 && h < 1 ? Math.sin(Math.PI * h) * 0.12 : 0;
-        shownShape.shape.solid.scale.setScalar(pop * (1 + Math.sin(phaseTime * 3) * 0.03) + hop);
-        if (!shownShape.cheered && phaseTime > SHAPE_HOP) {
-          shownShape.cheered = true;
-          const { name, sides } = shownShape.shape;
+        current.digit.group.scale.setScalar(pop * (1 + Math.sin(phaseTime * 3) * 0.03));
+        if (phaseTime > SHAPE_SHOW) {
           confetti.burst(new THREE.Vector3(0, 0.3, 0));
-          sfx.pop(sides);
-          status(`A ${name} has ${sides} sides! Pick another shape!`);
+          sfx.pop(current.sides ?? 5);
+          status(`${current.fact} ✨`);
+          phase = 'hold';
+          phaseTime = 0;
         }
       }
 
