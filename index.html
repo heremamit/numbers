@@ -124,7 +124,7 @@
     const ENV = {
       day: { top: C(0x2f7fd8), bottom: C(0xcfe8fa), ground: C(0x6fb354) },
       snow: { top: C(0x7f93aa), bottom: C(0xdfe7ef), ground: C(0xf2f6fb) },
-      dusk: { top: C(0x1c2452), bottom: C(0x8a6f9e), ground: C(0x3f6e3a) }, // for candles and the birthday cake
+      dusk: { top: C(0x1c2452), bottom: C(0x8a6f9e), ground: C(0x3f6e3a) }, // for the candles and the street lamps
     };
     let envTarget = ENV.day;
 
@@ -415,41 +415,25 @@
           noise({ filter: 'bandpass', f: 5000, q: 6, dur: 0.03, gain: 0.05, at: t });
         }
       },
-      boing() { // jack-in-the-box spring
-        const ctx = actx(), t0 = ctx.currentTime, dur = 0.9;
+      splash: () => noise({ filter: 'bandpass', f: 900, f2: 400, q: 0.8, dur: 0.6, gain: 0.12, attack: 0.1 }),
+      bloop: () => tone({ f: 300 + rand() * 300, f2: 900 + rand() * 400, dur: 0.09, gain: 0.07 }), // a bubble in the fish tank
+      sweep: () => noise({ filter: 'bandpass', f: 2500, q: 0.8, dur: 0.25, gain: 0.06, attack: 0.08 }), // broom on snow
+      quack(at = 0) { // a duck: a nasal buzz dropping in pitch
+        const ctx = actx(), t0 = ctx.currentTime + at, dur = 0.22;
         const o = ctx.createOscillator(), g = ctx.createGain();
-        o.frequency.setValueAtTime(140, t0);
-        o.frequency.exponentialRampToValueAtTime(520, t0 + 0.12);
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(420, t0);
         o.frequency.exponentialRampToValueAtTime(260, t0 + dur);
-        const vib = lfo(ctx, 14, 60, o.frequency);
         g.gain.setValueAtTime(0.0001, t0);
-        g.gain.linearRampToValueAtTime(0.2, t0 + 0.02);
+        g.gain.linearRampToValueAtTime(0.25, t0 + 0.02);
         g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-        o.connect(g).connect(audio.master);
+        filtered(ctx, o, 'bandpass', 1100, 3).connect(g);
+        g.connect(audio.master);
         o.start(t0);
         o.stop(t0 + dur + 0.05);
-        vib.stop(t0 + dur + 0.05);
       },
-      toot() { // train whistle: two chords, "choo-choo"
-        [0, 0.55].forEach((at) => [440, 554, 659].forEach((f) => {
-          tone({ type: 'sawtooth', f, dur: 0.45, gain: 0.035, at, attack: 0.04 });
-        }));
-        noise({ filter: 'bandpass', f: 2200, q: 1.5, dur: 1.0, gain: 0.04, attack: 0.05 });
-      },
-      chuff: () => noise({ f: 700, f2: 250, dur: 0.18, gain: 0.14 }),
-      splash: () => noise({ filter: 'bandpass', f: 900, f2: 400, q: 0.8, dur: 0.6, gain: 0.12, attack: 0.1 }),
-      blow: () => noise({ filter: 'bandpass', f: 600, f2: 1500, q: 0.7, dur: 0.8, gain: 0.25, attack: 0.15 }),
+      peep: (at = 0) => tone({ f: 2600, f2: 3400, dur: 0.08, gain: 0.06, at }), // a duckling
     };
-    // notes [frequency, beats] of "Happy Birthday"
-    const BEAT = 0.36;
-    const [nG, nA, nB, nC, nD, nE, nF, nG2] = [392, 440, 493.88, 523.25, 587.33, 659.25, 698.46, 783.99];
-    const BIRTHDAY = [
-      [nG, 0.75], [nG, 0.25], [nA, 1], [nG, 1], [nC, 1], [nB, 2],
-      [nG, 0.75], [nG, 0.25], [nA, 1], [nG, 1], [nD, 1], [nC, 2],
-      [nG, 0.75], [nG, 0.25], [nG2, 1], [nE, 1], [nC, 1], [nB, 1], [nA, 2],
-      [nF, 0.75], [nF, 0.25], [nE, 1], [nC, 1], [nD, 1], [nC, 2],
-    ];
-    const BIRTHDAY_LEN = BIRTHDAY.reduce((s, [, b]) => s + b, 0) * BEAT;
     const rawLoops = {
       rumble: () => startLoop((ctx, out) => {
         const low = noiseSource(ctx), lp = filtered(ctx, low, 'lowpass', 240);
@@ -477,28 +461,6 @@
         osc.start();
         buzz.start();
         return { sources: [osc, buzz], setPitch(hz) { osc.frequency.value = hz; buzz.frequency.value = hz * 2; } };
-      }),
-      // "Happy Birthday to you" on a music box; a loop only so that picking another number stops it
-      birthday: () => startLoop((ctx, out) => {
-        const sources = [];
-        let t0 = ctx.currentTime + 0.05;
-        for (const [f, beats] of BIRTHDAY) {
-          const dur = beats * BEAT * 0.95 + 0.15;
-          for (const [type, freq, gain] of [['triangle', f, 0.13], ['sine', f * 2, 0.03]]) {
-            const o = ctx.createOscillator(), g = ctx.createGain();
-            o.type = type;
-            o.frequency.value = freq;
-            g.gain.setValueAtTime(0.0001, t0);
-            g.gain.linearRampToValueAtTime(gain, t0 + 0.01);
-            g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-            o.connect(g).connect(out);
-            o.start(t0);
-            o.stop(t0 + dur + 0.05);
-            sources.push(o);
-          }
-          t0 += beats * BEAT;
-        }
-        return { sources };
       }),
     };
     // audio must never break the visuals: every call is guarded
@@ -1210,7 +1172,7 @@
     smoke.frustumCulled = false;
     scene.add(smoke);
     let smokeCursor = 0;
-    // rise = true: gentle puffs drifting upward (train chimney, blown-out candles) instead of rocket exhaust
+    // rise = true: gentle puffs drifting upward instead of rocket exhaust
     function emitSmoke(x, y, n, rise = false) {
       const nearGround = y - GROUND_Y < 0.6; // billows sideways on the pad, streams down in flight
       for (let k = 0; k < n; k++) {
@@ -1565,34 +1527,45 @@
     const snowWhite = C(0xf4f8ff);
     const coal = C(0x111111);
     const SNOWMAN_BOTTOM = -0.65 - 0.92 - 0.1 + 0.12; // sunk a little into the snow
-    const snowman = buildModel([
-      { share: 0.40, color: snowWhite, m: MATTE, geo: new THREE.SphereGeometry(0.92, 48, 32).translate(0, -0.65, 0) },
-      { share: 0.24, color: snowWhite, m: MATTE, geo: new THREE.SphereGeometry(0.62, 48, 32).translate(0, 0.78, 0) },
-      // top hat + red band
-      { share: 0.08, color: C(0x1b1b1f), m: MATTE, geos: [
-        new THREE.CylinderGeometry(0.38, 0.38, 0.5, 32).translate(0, 1.62, 0),
-        new THREE.CylinderGeometry(0.6, 0.6, 0.05, 32).translate(0, 1.35, 0),
-      ] },
-      { share: 0.02, color: C(0xd92b2b), m: MATTE, geo: new THREE.CylinderGeometry(0.39, 0.39, 0.1, 32, 1, true).translate(0, 1.44, 0) },
-      // carrot nose (points at the camera), coal eyes, coal smile
-      { share: 0.03, color: C(0xff7a14), geo: new THREE.ConeGeometry(0.08, 0.45, 16).rotateX(Math.PI / 2).translate(0, 0.78, 0.82) },
-      { share: 0.02, color: coal, geos: [0.18, -0.18].map((x) => new THREE.SphereGeometry(0.06, 12, 8).translate(x, 0.95, 0.56)) },
-      { share: 0.02, color: coal, geos: [-0.24, -0.12, 0, 0.12, 0.24].map((x) => new THREE.SphereGeometry(0.04, 10, 8).translate(x, 0.55 + Math.abs(x) * 0.5, 0.55)) },
-      // scarf + coal buttons
-      { share: 0.06, color: C(0xd92b2b), m: MATTE, geos: [
-        new THREE.TorusGeometry(0.5, 0.1, 12, 40).rotateX(Math.PI / 2).translate(0, 0.25, 0),
-        rod([0.25, 0.22, 0.45], [0.35, -0.3, 0.6], 0.08),
-      ] },
-      { share: 0.03, color: coal, geos: [-0.2, -0.55, -0.9].map((y) => new THREE.SphereGeometry(0.07, 12, 8).translate(0, y, 0.9 - Math.abs(y + 0.55) * 0.35)) },
-      // stick arms with twig fingers: left is still, right waves
-      { share: 0.05, color: C(0x5c3a1c), m: MATTE, geos: [
-        rod([-0.8, -0.05, 0], [-1.6, 0.5, 0], 0.04), rod([-1.45, 0.4, 0], [-1.7, 0.4, 0], 0.025), rod([-1.5, 0.43, 0], [-1.6, 0.7, 0], 0.025),
-      ] },
-      { share: 0.05, color: C(0x5c3a1c), m: MATTE, name: 'armR', geos: [
-        rod([0.8, -0.05, 0], [1.55, 0.75, 0], 0.04), rod([1.42, 0.6, 0], [1.7, 0.66, 0], 0.025), rod([1.46, 0.65, 0], [1.45, 0.95, 0], 0.025),
-      ] },
-    ], -0.1);
-    setPivot(snowman.named.armR, 0.8, -0.05, 0);
+    // dx = shift sideways (18 stands him to the right of his broom); extra = more parts, whose shares come out of his
+    function buildSnowman(dx = 0, extra = []) {
+      const keep = 1 - extra.reduce((s, p) => s + (p.share ?? 0), 0);
+      const parts = [
+        { share: 0.40, color: snowWhite, m: MATTE, geo: new THREE.SphereGeometry(0.92, 48, 32).translate(0, -0.65, 0) },
+        { share: 0.24, color: snowWhite, m: MATTE, geo: new THREE.SphereGeometry(0.62, 48, 32).translate(0, 0.78, 0) },
+        // top hat + red band
+        { share: 0.08, color: C(0x1b1b1f), m: MATTE, geos: [
+          new THREE.CylinderGeometry(0.38, 0.38, 0.5, 32).translate(0, 1.62, 0),
+          new THREE.CylinderGeometry(0.6, 0.6, 0.05, 32).translate(0, 1.35, 0),
+        ] },
+        { share: 0.02, color: C(0xd92b2b), m: MATTE, geo: new THREE.CylinderGeometry(0.39, 0.39, 0.1, 32, 1, true).translate(0, 1.44, 0) },
+        // carrot nose (points at the camera), coal eyes, coal smile
+        { share: 0.03, color: C(0xff7a14), geo: new THREE.ConeGeometry(0.08, 0.45, 16).rotateX(Math.PI / 2).translate(0, 0.78, 0.82) },
+        { share: 0.02, color: coal, geos: [0.18, -0.18].map((x) => new THREE.SphereGeometry(0.06, 12, 8).translate(x, 0.95, 0.56)) },
+        { share: 0.02, color: coal, geos: [-0.24, -0.12, 0, 0.12, 0.24].map((x) => new THREE.SphereGeometry(0.04, 10, 8).translate(x, 0.55 + Math.abs(x) * 0.5, 0.55)) },
+        // scarf + coal buttons
+        { share: 0.06, color: C(0xd92b2b), m: MATTE, geos: [
+          new THREE.TorusGeometry(0.5, 0.1, 12, 40).rotateX(Math.PI / 2).translate(0, 0.25, 0),
+          rod([0.25, 0.22, 0.45], [0.35, -0.3, 0.6], 0.08),
+        ] },
+        { share: 0.03, color: coal, geos: [-0.2, -0.55, -0.9].map((y) => new THREE.SphereGeometry(0.07, 12, 8).translate(0, y, 0.9 - Math.abs(y + 0.55) * 0.35)) },
+        // stick arms with twig fingers: left is still, right waves
+        { share: 0.05, color: C(0x5c3a1c), m: MATTE, geos: [
+          rod([-0.8, -0.05, 0], [-1.6, 0.5, 0], 0.04), rod([-1.45, 0.4, 0], [-1.7, 0.4, 0], 0.025), rod([-1.5, 0.43, 0], [-1.6, 0.7, 0], 0.025),
+        ] },
+        { share: 0.05, color: C(0x5c3a1c), m: MATTE, name: 'armR', geos: [
+          rod([0.8, -0.05, 0], [1.55, 0.75, 0], 0.04), rod([1.42, 0.6, 0], [1.7, 0.66, 0], 0.025), rod([1.46, 0.65, 0], [1.45, 0.95, 0], 0.025),
+        ] },
+      ];
+      parts.forEach((p) => {
+        if (dx) (p.geos ?? [p.geo]).forEach((g) => g.translate(dx, 0, 0));
+        p.share *= keep;
+      });
+      const model = buildModel([...parts, ...extra], -0.1);
+      setPivot(model.named.armR, 0.8 + dx, -0.05, 0);
+      return model;
+    }
+    const snowman = buildSnowman();
 
     // falling snow
     const FLAKES = 900;
@@ -1694,7 +1667,7 @@
       mesh.castShadow = mesh.receiveShadow = true;
       return mesh;
     }
-    // a triangle of cloth from three [x, y, z] corners, bellying out by `bulge` along z in the middle (sails, kite panels)
+    // a triangle of cloth from three [x, y, z] corners, bellying out by `bulge` along z in the middle (sails, feathers, fins, wings)
     function clothTriangle(a, b, c, bulge = 0, n = 10) {
       const [A, B, Cc] = [a, b, c].map((p) => new THREE.Vector3(...p));
       const pos = [], uv = [], index = [], rows = [];
@@ -1742,7 +1715,7 @@
       tex.repeat.set(ru, rv);
       return new THREE.MeshPhysicalMaterial({ color: hex, map: tex, roughness: 0.55, clearcoat: 0.35, clearcoatRoughness: 0.4 });
     }
-    // woven cloth (sails, kite, balloon): a fine grid of threads, felt as a bump
+    // woven cloth (sails, feathers, balloon): a fine grid of threads, felt as a bump
     const weaveTex = canvasTexture(64, (g, s) => {
       g.fillStyle = '#808080';
       g.fillRect(0, 0, s, s);
@@ -1760,7 +1733,7 @@
     weaveTex.wrapS = weaveTex.wrapT = THREE.RepeatWrapping;
     weaveTex.repeat.set(6, 6);
     const CLOTH = { side: THREE.DoubleSide, roughness: 0.65, bumpMap: weaveTex, bumpScale: 0.6 };
-    // diagonal stripes that wind round a cylinder as a spiral (rubber grip, birthday candles)
+    // diagonal stripes that wind round a cylinder as a spiral (rubber grip)
     function spiralTexture(base, stripe, turns = 3) {
       const tex = canvasTexture(64, (g, s) => {
         g.fillStyle = base;
@@ -1854,7 +1827,7 @@
       };
     })();
 
-    // a small Santa riding on a toy (boat, train, balloon) waves with his outer arm
+    // a small Santa riding on a toy (boat, balloon) waves with his outer arm
     function waveFrom(fig, t) {
       const arm = fig.userData.arms[0];
       arm.shoulder.rotation.set(-(2.3 + Math.sin(t * 8) * 0.25), 0, 0.2);
@@ -2062,43 +2035,62 @@
     setPivot(alarmClock.named.minute, 0, CLOCK_Y, 0);
     setPivot(alarmClock.named.hammer, 0, CLOCK_Y + 1.1, 0);
 
-    // ---------- 13 → kite with a bow-tied tail; Santa flies it on a long string ----------
-    const KITE_BOTTOM = -1.45;
-    const KT = [0, 1.5, 0], KL = [-0.85, 0.55, 0], KR = [0.85, 0.55, 0], KB = [0, -0.55, 0], KC = [0, 0.55, 0];
-    const KITE_BRIDLE = new THREE.Vector3(0, 0.55, 0.05); // where the string is tied
-    const tailCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(...KB), new THREE.Vector3(0.22, -0.8, 0), new THREE.Vector3(-0.18, -1.05, 0),
-      new THREE.Vector3(0.18, -1.28, 0), new THREE.Vector3(0.04, KITE_BOTTOM, 0),
+    // ---------- 13 → bow and arrow: "3" = the double-curved bow with its string on the left, "1" = the arrow ----------
+    const BOW_BOTTOM = -1.47, ARROW_X = -0.95, ARROW_TAIL = 1.35, ARROW_TIP = 1.4; // arrow ends, measured from its middle
+    const NOCK_Z = 0.1, BOW_DRAW = 0.8; // the arrow lies just in front of the bow; how far the string is pulled back
+    const BOW_TOP = new THREE.Vector3(0.45, 1.4, 0), BOW_LOW = new THREE.Vector3(0.45, -1.4, 0);
+    const bowLimbs = new THREE.CatmullRomCurve3([
+      BOW_TOP.clone(), new THREE.Vector3(0.85, 1.28, 0), new THREE.Vector3(1.15, 0.8, 0), new THREE.Vector3(1.0, 0.3, 0),
+      new THREE.Vector3(0.78, 0, 0), // the grip, where the two curves of the "3" meet
+      new THREE.Vector3(1.0, -0.3, 0), new THREE.Vector3(1.15, -0.8, 0), new THREE.Vector3(0.85, -1.28, 0), BOW_LOW.clone(),
     ]);
-    const kiteBows = [0.3, 0.55, 0.8].flatMap((u) => { // flat ribbon bows tied along the tail
-      const p = tailCurve.getPointAt(u);
-      return [1, -1].map((side) => new THREE.ConeGeometry(0.07, 0.18, 10).scale(1, 1, 0.25).rotateZ(side * Math.PI / 2).translate(p.x - side * 0.09, p.y, 0));
+    // the target stands off to the right, turned towards the camera so its rings show
+    const TARGET = new THREE.Vector3(3.4, 0, 0), TARGET_R = 0.6, TARGET_TURN = 0.9, TARGET_DEPTH = 0.16;
+    const atTarget = (geo) => geo.rotateY(TARGET_TURN).translate(TARGET.x, TARGET.y, TARGET.z);
+    // where the arrow's line of flight meets the target's face
+    const HIT_X = TARGET.x + NOCK_Z * Math.tan(TARGET_TURN) - TARGET_DEPTH / 2 / Math.cos(TARGET_TURN);
+    const targetTex = canvasTexture(256, (g, s) => {
+      ['#f4f4f4', '#1b1b1f', '#2a6fd6', '#e3262b', '#ffd23f'].forEach((c, i) => {
+        g.fillStyle = c;
+        g.beginPath();
+        g.arc(s / 2, s / 2, (s / 2) * (1 - i * 0.19), 0, Math.PI * 2);
+        g.fill();
+      });
     });
-    const KITE_BELLY = -0.07; // the wind presses each panel back between the spars
-    const kite = buildModel([
-      { share: 0.175, color: C(0xe3262b), m: CLOTH, geo: clothTriangle(KT, KL, KC, KITE_BELLY) },
-      { share: 0.175, color: C(0xffd23f), m: CLOTH, geo: clothTriangle(KT, KC, KR, KITE_BELLY) },
-      { share: 0.175, color: C(0x2a6fd6), m: CLOTH, geo: clothTriangle(KL, KB, KC, KITE_BELLY) },
-      { share: 0.175, color: C(0x35c46a), m: CLOTH, geo: clothTriangle(KC, KB, KR, KITE_BELLY) },
-      { share: 0.08, color: C(0x6e4320), m: WOOD, geos: [rod(KT, KB, 0.025), rod(KL, KR, 0.025)].map((g) => g.translate(0, 0, 0.03)) },
-      { share: 0.07, color: C(0xf4f4f4), m: MATTE, name: 'tail', geo: new THREE.TubeGeometry(tailCurve, 60, 0.015, 6, false) },
-      { share: 0.15, color: C(0xff3d94), m: MATTE, name: 'tail', geos: kiteBows },
+    const targetFace = new THREE.MeshStandardMaterial({ map: targetTex, roughness: 0.8 });
+    const bow = buildModel([
+      { share: 0.42, color: C(0x8f5a2a), m: WOOD, geo: new THREE.TubeGeometry(bowLimbs, 120, 0.07, 12, false) },
+      { share: 0.04, color: C(0xe0a800), m: BRASS, geos: [BOW_TOP, BOW_LOW].map((p) => new THREE.SphereGeometry(0.09, 16, 12).translate(p.x, p.y, 0)) },
+      { share: 0.06, color: C(0x3b2414), m: MATTE, geo: new THREE.CylinderGeometry(0.11, 0.11, 0.4, 16).translate(0.78, 0, 0) }, // leather grip
+      // sampled for the morph only: the line below is the string that bends
+      { share: 0.05, color: C(0xf2ecd8), m: MATTE, name: 'stringPts', geo: rod(BOW_TOP.toArray(), BOW_LOW.toArray(), 0.015) },
+      // the arrow, standing up as the "1"
+      { share: 0.25, color: C(0xc58a4a), m: WOOD, name: 'arrow', geo: rod([ARROW_X, -ARROW_TAIL, 0], [ARROW_X, 1.1, 0], 0.035) },
+      { share: 0.08, color: C(0xc9d2e3), m: STEEL, name: 'arrow', geo: new THREE.ConeGeometry(0.1, ARROW_TIP - 1.1, 16).translate(ARROW_X, (1.1 + ARROW_TIP) / 2, 0) },
+      { share: 0.1, color: C(0xe3262b), m: CLOTH, name: 'arrow', geos: [ // feathers
+        clothTriangle([ARROW_X, -0.8, 0], [ARROW_X, -ARROW_TAIL, 0], [ARROW_X - 0.2, -ARROW_TAIL - 0.05, 0], 0, 3),
+        clothTriangle([ARROW_X, -0.8, 0], [ARROW_X + 0.2, -ARROW_TAIL - 0.05, 0], [ARROW_X, -ARROW_TAIL, 0], 0, 3),
+        clothTriangle([ARROW_X, -0.8, 0], [ARROW_X, -ARROW_TAIL, 0], [ARROW_X, -ARROW_TAIL - 0.05, 0.2], 0, 3),
+      ] },
+      // solid-only: the target on its wooden stand
+      { material: [makeMat(C(0xd8b67a), MATTE), targetFace, targetFace],
+        geo: atTarget(new THREE.CylinderGeometry(TARGET_R, TARGET_R, TARGET_DEPTH, 48).rotateZ(Math.PI / 2)) },
+      { color: C(0x6e4320), m: WOOD, geos: [
+        rod([0.1, -0.3, 0.35], [0.2, BOW_BOTTOM - TARGET.y, 0.5], 0.04),
+        rod([0.1, -0.3, -0.35], [0.2, BOW_BOTTOM - TARGET.y, -0.5], 0.04),
+        rod([0.1, 0.3, 0], [0.75, BOW_BOTTOM - TARGET.y, 0], 0.04),
+      ].map(atTarget) },
     ]);
-    setPivot(kite.named.tail, ...KB);
-    // the string: a sagging line from Santa's hand to the kite
-    const kiteString = new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(Array.from({ length: 16 }, () => new THREE.Vector3())),
-      new THREE.LineBasicMaterial({ color: 0xffffff }));
-    kiteString.visible = false;
-    kiteString.frustumCulled = false;
-    scene.add(kiteString);
-    function stringBetween(line, a, b, sag) {
-      const pos = line.geometry.attributes.position, p = new THREE.Vector3();
-      for (let i = 0; i < pos.count; i++) {
-        const u = i / (pos.count - 1);
-        p.lerpVectors(a, b, u);
-        pos.setXYZ(i, p.x, p.y - sag * 4 * u * (1 - u), p.z);
-      }
+    setPivot(bow.named.arrow, ARROW_X, 0, 0); // the arrow turns about its middle
+    bow.named.stringPts.visible = false;
+    const bowString = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([BOW_TOP, new THREE.Vector3(BOW_TOP.x, 0, NOCK_Z), BOW_LOW]),
+      new THREE.LineBasicMaterial({ color: 0xf2ecd8 }));
+    bowString.frustumCulled = false;
+    bow.group.add(bowString);
+    function setBowString(x) { // x = where the middle of the string is (pulled back = smaller)
+      const pos = bowString.geometry.attributes.position;
+      pos.setX(1, x);
       pos.needsUpdate = true;
     }
 
@@ -2184,345 +2176,182 @@
       };
     })();
 
-    // ---------- 15 → football goal and ball; Santa takes the shot ----------
-    // goal space: x = depth behind the goal line, z = along the line; the whole goal is turned to face the camera a little
-    const GOAL_B = -1.45, GOAL_H = 1.8, GOAL_W = 1.2, GOAL_D = 1.0, GOAL_TOP_D = 0.4, GOAL_X = 0.9, GOAL_TURN = 0.6;
-    const atGoal = (geo) => geo.rotateY(GOAL_TURN).translate(GOAL_X, 0, 0);
-    const BALL15_R = 0.2, BALL15 = new THREE.Vector3(-1.2, GOAL_B + BALL15_R, 0);
-    const GOAL_TARGET = new THREE.Vector3(0.45, GOAL_B + 0.7, 0).applyAxisAngle(UP, GOAL_TURN).add(new THREE.Vector3(GOAL_X, 0, 0));
-    // net panel: a grid stretched between four corners (two may be the same, for the triangular sides)
-    function netPatch(a, b, c, d, nu, nv) {
-      const geo = new THREE.PlaneGeometry(1, 1, nu, nv);
-      const pos = geo.attributes.position, uv = geo.attributes.uv;
-      const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), Cc = new THREE.Vector3(...c), D = new THREE.Vector3(...d);
-      const top = new THREE.Vector3(), bottom = new THREE.Vector3();
-      for (let i = 0; i < pos.count; i++) {
-        const u = uv.getX(i), v = uv.getY(i);
-        top.lerpVectors(A, B, u);
-        bottom.lerpVectors(D, Cc, u);
-        const p = bottom.lerp(top, v);
-        pos.setXYZ(i, p.x, p.y, p.z);
-      }
-      geo.computeVertexNormals();
-      return geo;
-    }
-    // the net: white cord in square meshes, see-through between the cords (the texture is its alpha: white = cord)
-    const netTex = canvasTexture(64, (g, s) => {
-      g.fillStyle = '#000000';
-      g.fillRect(0, 0, s, s);
-      g.strokeStyle = '#ffffff';
-      g.lineWidth = 8;
-      g.strokeRect(0, 0, s, s); // one mesh per tile
-    });
-    netTex.wrapS = netTex.wrapT = THREE.RepeatWrapping;
-    netTex.repeat.set(12, 9);
-    // the smaller panels show fewer meshes, so that every mesh stays about the same size
-    const meshes = (geo, su, sv) => {
-      const uv = geo.attributes.uv;
-      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
-      return geo;
-    };
-    const netMat = new THREE.MeshStandardMaterial({ color: 0xffffff, alphaMap: netTex, transparent: true, alphaTest: 0.2, side: THREE.DoubleSide, roughness: 0.9 });
-    // the classic ball: white leather with a black pentagon at each of the 12 corners of an icosahedron
-    const PHI = (1 + Math.sqrt(5)) / 2;
-    const pentagonDirs = [1, -1].flatMap((s1) => [1, -1].flatMap((s2) => [[0, s1, s2 * PHI], [s1, s2 * PHI, 0], [s1 * PHI, 0, s2]]));
-    const pentagons = mergeGeometries(pentagonDirs.map((d) => new THREE.SphereGeometry(BALL15_R * 1.012, 5, 3, 0, Math.PI * 2, 0, 0.36)
-      .applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, new THREE.Vector3(...d).normalize())))).translate(BALL15.x, BALL15.y, 0);
-    const GT = GOAL_B + GOAL_H;
-    const football = buildModel([
-      { share: 0.3, color: C(0xf4f4f4), m: ENAMEL, geos: [ // posts and crossbar
-        rod([0, GOAL_B, GOAL_W], [0, GT, GOAL_W], 0.06), rod([0, GOAL_B, -GOAL_W], [0, GT, -GOAL_W], 0.06),
-        rod([0, GT, -GOAL_W - 0.06], [0, GT, GOAL_W + 0.06], 0.06),
-      ].map(atGoal) },
-      { share: 0.1, color: C(0xc9d2e3), m: STEEL, geos: [ // the frame that holds the net out behind
-        ...[GOAL_W, -GOAL_W].flatMap((z) => [
-          rod([0, GT, z], [GOAL_TOP_D, GT, z], 0.03), rod([GOAL_TOP_D, GT, z], [GOAL_D, GOAL_B, z], 0.03), rod([0, GOAL_B + 0.03, z], [GOAL_D, GOAL_B + 0.03, z], 0.03),
-        ]),
-        rod([GOAL_TOP_D, GT, -GOAL_W], [GOAL_TOP_D, GT, GOAL_W], 0.03), rod([GOAL_D, GOAL_B + 0.03, -GOAL_W], [GOAL_D, GOAL_B + 0.03, GOAL_W], 0.03),
-      ].map(atGoal) },
-      { share: 0.4, color: C(0xffffff), name: 'net', material: netMat, geos: [
-        meshes(netPatch([0, GT, -GOAL_W], [0, GT, GOAL_W], [GOAL_TOP_D, GT, GOAL_W], [GOAL_TOP_D, GT, -GOAL_W], 12, 3), 1, 2 / 9), // roof
-        netPatch([GOAL_TOP_D, GT, -GOAL_W], [GOAL_TOP_D, GT, GOAL_W], [GOAL_D, GOAL_B, GOAL_W], [GOAL_D, GOAL_B, -GOAL_W], 12, 9),   // back
-        ...[GOAL_W, -GOAL_W].map((z) => meshes(netPatch([0, GT, z], [GOAL_TOP_D, GT, z], [GOAL_D, GOAL_B, z], [0, GOAL_B, z], 6, 9), 1 / 3, 1)), // sides
-      ].map(atGoal) },
-      { share: 0.2, color: C(0xf7f7f7), name: 'ball',
-        material: new THREE.MeshPhysicalMaterial({ color: 0xf7f7f7, roughness: 0.35, clearcoat: 0.6, clearcoatRoughness: 0.3 }),
-        geo: new THREE.SphereGeometry(BALL15_R, 32, 24).translate(BALL15.x, BALL15.y, 0) },
-      // solid-only: the ball's black panels, and the goal line chalked on the grass
-      { color: C(0x15181d), m: { roughness: 0.4 }, name: 'ball', geo: pentagons },
-      { color: C(0xf7f7f2), m: MATTE, geo: atGoal(new THREE.BoxGeometry(0.07, 0.006, GOAL_W * 2 + 0.5).translate(0, GOAL_B + 0.004, 0)) },
-    ]);
-    setPivot(football.named.ball, BALL15.x, BALL15.y, 0);
-    setPivot(football.named.net, GOAL_X, GOAL_B + GOAL_H / 2, 0);
-
-    // ---------- 16 → Christmas tree: layers of drooping fir boughs, a garland, baubles, fairy lights and a star ----------
-    const TREE_BOTTOM = -1.45, TREE_STAR_Y = 1.6;
-    const TIERS = [[1.25, 0.95, -0.5], [1.07, 0.9, -0.12], [0.89, 0.85, 0.25], [0.7, 0.8, 0.6], [0.5, 0.72, 0.92], [0.3, 0.6, 1.2]]; // [radius, height, centre y]
-    const onTree = (tier, u, a, out) => { // a point on a tier's cone: u = 0 at its rim .. 1 at its tip
-      const [r, h, cy] = TIERS[tier], rr = r * (1 - u) + out;
-      return new THREE.Vector3(Math.cos(a) * rr, cy - h / 2 + u * h, Math.sin(a) * rr);
-    };
-    // one layer of boughs: a cone whose rim is drawn out into branch tips that droop at their ends
-    function boughs([r, h, cy], k) {
-      const geo = new THREE.ConeGeometry(r, h, 44, 6, true), pos = geo.attributes.position, TIPS = 11;
-      for (let i = 0; i < pos.count; i++) {
-        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-        const out = 0.5 - y / h; // 0 at the top of the layer .. 1 at its rim
-        const tip = Math.cos(Math.atan2(z, x) * TIPS + k * 1.3);
-        pos.setXYZ(i, x * (1 + out * 0.16 * tip), y - out * out * 0.1 * (1 + tip), z * (1 + out * 0.16 * tip));
-      }
-      geo.computeVertexNormals();
-      return geo.translate(0, cy, 0);
-    }
-    const needleTex = canvasTexture(128, (g, s) => { // fir needles: short strokes in many greens
-      g.fillStyle = '#1c5a2e';
-      g.fillRect(0, 0, s, s);
-      g.lineWidth = 1;
-      for (let i = 0; i < 900; i++) {
-        const v = rand(), x = rand() * s, y = rand() * s, a = Math.PI / 2 + (rand() - 0.5) * 0.9;
-        g.strokeStyle = `rgb(${Math.floor(20 + v * 50)},${Math.floor(90 + v * 90)},${Math.floor(40 + v * 40)})`;
-        g.beginPath();
-        g.moveTo(x, y);
-        g.lineTo(x + Math.cos(a) * 7, y + Math.sin(a) * 7);
-        g.stroke();
-      }
-    });
-    needleTex.wrapS = needleTex.wrapT = THREE.RepeatWrapping;
-    needleTex.repeat.set(6, 2);
-    const needles = new THREE.MeshStandardMaterial({ map: needleTex, bumpMap: needleTex, bumpScale: 0.8, roughness: 0.85, side: THREE.DoubleSide });
-    // a gold tinsel garland winding up round the tree
-    const garland = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(Array.from({ length: 121 }, (_, i) => {
-      const t = i / 120, y = lerp(-0.8, 1.3, t), a = t * Math.PI * 9, r = (1.05 * (1.5 - y)) / 2.45 + 0.04;
-      return new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r);
-    })), 360, 0.022, 6, false);
-    const starShape = new THREE.Shape();
-    for (let k = 0; k < 10; k++) {
-      const r = k % 2 ? 0.1 : 0.24, a = Math.PI / 2 + (k * Math.PI) / 5;
-      if (k) starShape.lineTo(Math.cos(a) * r, Math.sin(a) * r);
-      else starShape.moveTo(Math.cos(a) * r, Math.sin(a) * r);
-    }
-    starShape.closePath();
-    const starMat = new THREE.MeshStandardMaterial({ color: 0xffd21f, emissive: 0xffb000, emissiveIntensity: 0, metalness: 0.6, roughness: 0.3 });
-    const BAUBLE_COLORS = [0xd61f2c, 0xe0a800, 0x2a6fd6];
-    const LIGHT_COLORS = [0xff3030, 0xffd21f, 0x30a0ff, 0x40ff70];
-    const treeLightMats = LIGHT_COLORS.map((h) => new THREE.MeshStandardMaterial({ color: h, emissive: h, emissiveIntensity: 0, roughness: 0.3 }));
-    const tree = buildModel([
-      { share: 0.06, color: C(0xc8161d), m: PAINTED, geo: new THREE.CylinderGeometry(0.42, 0.32, 0.4, 32).translate(0, TREE_BOTTOM + 0.2, 0) }, // pot
-      { share: 0.03, color: C(0x6e4320), m: WOOD, geo: new THREE.CylinderGeometry(0.12, 0.14, 0.3, 16).translate(0, -0.95, 0) },             // trunk
-      { share: 0.55, color: C(0x1f7a3a), material: needles, geos: TIERS.map(boughs) },
-      { share: 0.06, color: C(0xffd21f), name: 'star', material: starMat, geo: new THREE.ExtrudeGeometry(starShape, {
-        depth: 0.06, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, bevelSegments: 1,
-      }).translate(0, TREE_STAR_Y, -0.03) },
-      // glass baubles hanging from the branch tips, and strings of fairy lights
-      ...BAUBLE_COLORS.map((hex, c) => ({ share: 0.04, color: C(hex), m: { metalness: 0.7, roughness: 0.12 },
-        geos: Array.from({ length: 6 }, (_, k) => {
-          const i = k * 3 + c, p = onTree(i % TIERS.length, 0.08 + (i % 2) * 0.2, i * 1.7 + 0.5, 0.07);
-          return new THREE.SphereGeometry(0.085, 20, 14).translate(p.x, p.y - 0.06, p.z);
-        }) })),
-      ...treeLightMats.map((material, c) => ({ share: 0.045, color: C(LIGHT_COLORS[c]), material,
-        geos: Array.from({ length: 12 }, (_, k) => {
-          const i = k * 4 + c, p = onTree(i % TIERS.length, 0.1 + ((i * 0.37) % 0.6), i * 2.4, 0.05);
-          return new THREE.SphereGeometry(0.045, 10, 8).translate(p.x, p.y, p.z);
-        }) })),
-      // solid-only: the garland, and a brass rim on the pot
-      { color: C(0xf2c230), m: { metalness: 0.9, roughness: 0.35 }, geo: garland },
-      { color: C(0xe0a800), m: BRASS, geo: new THREE.TorusGeometry(0.42, 0.03, 8, 32).rotateX(Math.PI / 2).translate(0, TREE_BOTTOM + 0.4, 0) },
-    ]);
-    setPivot(tree.named.star, 0, TREE_STAR_Y, 0);
-    const GIFT_SMALL = 0.5;
-    const treeGifts = [[-0.9, 0.55, 0.3], [0.85, 0.5, -0.4], [0.15, 0.95, 0.15]].map(([x, z, ry], i) => {
-      const g = makeGift(GIFT_COLORS[i]);
-      g.position.set(x, TREE_BOTTOM + (GIFT.h * GIFT_SMALL) / 2, z);
-      g.rotation.y = ry;
-      g.visible = false;
-      tree.group.add(g);
-      return g;
-    });
-
-    // ---------- 17 → big present: shakes, the lid pops off, and a teddy springs out ----------
-    const PRESENT_BOTTOM = -1.45, BOX17 = { w: 1.9, h: 1.8, d: 1.5 }, LID17 = { w: 2.05, h: 0.32, d: 1.65 };
-    const BOX17_Y = PRESENT_BOTTOM + BOX17.h / 2, LID_Y = PRESENT_BOTTOM + BOX17.h + LID17.h / 2;
-    const LID_TOP = LID_Y + LID17.h / 2;
-    const LID_FLY_X = BOX17.w / 2 + LID17.w / 2 + 0.25, LID_DROP = PRESENT_BOTTOM + LID17.h / 2 - LID_Y; // lands on the grass beside the box
-    const bandGeos = ({ w, h, d }, y) => [
-      new THREE.BoxGeometry(0.25, h + 0.01, d + 0.01).translate(0, y, 0),
-      new THREE.BoxGeometry(w + 0.01, h + 0.01, 0.25).translate(0, y, 0),
-    ];
-    const presentRibbon = ribbonMat(0xf2c230);
-    // wrapping paper: red, printed with rows of cream and white dots
-    const paperTex = canvasTexture(256, (g, s) => {
-      g.fillStyle = '#c81826';
-      g.fillRect(0, 0, s, s);
-      for (let r = 0; r < 8; r++) {
-        for (let c = 0; c < 8; c++) {
-          g.fillStyle = (r + c) % 3 ? '#f6e3a1' : '#ffffff';
-          g.beginPath();
-          g.arc((c + (r % 2) * 0.5 + 0.25) * (s / 8), (r + 0.5) * (s / 8), s * 0.02, 0, Math.PI * 2);
-          g.fill();
-        }
-      }
-    });
-    paperTex.wrapS = paperTex.wrapT = THREE.RepeatWrapping;
-    paperTex.repeat.set(2, 2);
-    const paper = new THREE.MeshStandardMaterial({ map: paperTex, roughness: 0.5 });
-    const bowLoop = (side) => new THREE.TorusGeometry(0.2, 0.045, 10, 24).scale(1, 1, 2.6) // a loop of wide, flat ribbon
-      .rotateZ(-side * 0.5).translate(side * 0.2, LID_TOP + 0.16, 0);
-    const bowTail = (side) => new THREE.BoxGeometry(0.5, 0.02, 0.22).rotateZ(-side * 0.12).translate(side * 0.45, LID_TOP + 0.03, 0.02);
-    const present = buildModel([
-      { share: 0.55, color: C(0xc81826), material: paper, geo: new RoundedBoxGeometry(BOX17.w, BOX17.h, BOX17.d, 3, 0.05).translate(0, BOX17_Y, 0) },
-      { share: 0.12, color: C(0xf2c230), material: presentRibbon, geos: bandGeos(BOX17, BOX17_Y) },
-      { share: 0.2, color: C(0xc81826), material: paper, name: 'lid', geo: new RoundedBoxGeometry(LID17.w, LID17.h, LID17.d, 3, 0.05).translate(0, LID_Y, 0) },
-      { share: 0.13, color: C(0xf2c230), material: presentRibbon, name: 'lid', geos: [
-        ...bandGeos(LID17, LID_Y),
-        bowLoop(-1), bowLoop(1), bowTail(-1), bowTail(1),
-        new THREE.SphereGeometry(0.09, 16, 12).scale(1, 0.8, 1.2).translate(0, LID_TOP + 0.07, 0), // the knot
-      ] },
-    ]);
-    setPivot(present.named.lid, 0, LID_Y, 0);
-    // the jack-in-the-box: a chrome spring with a teddy's head on top (solid-only, hidden in the box until it pops)
-    const jack = (() => {
-      const BASE = 0.1, LEN = 1.0, HEAD_R = 0.38;
-      const group = new THREE.Group();
-      group.visible = false;
-      const coil = [];
-      for (let i = 0; i <= 160; i++) coil.push(new THREE.Vector3(Math.cos(i * 0.35) * 0.22, (i / 160) * LEN, Math.sin(i * 0.35) * 0.22));
-      const spring = solid(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(coil), 320, 0.035, 8, false), makeMat(C(0xc9d2e3), CHROME));
-      spring.position.y = BASE;
-      // plush fur: rough, with a soft sheen where the light grazes it
-      const plush = (hex, sheen) => new THREE.MeshPhysicalMaterial({ color: hex, roughness: 0.95, sheen: 1, sheenColor: C(sheen), sheenRoughness: 0.6, bumpMap: fabricTex, bumpScale: 0.5 });
-      const fur = plush(0xa86b3c, 0xe0b080), light = plush(0xe6c19a, 0xfff0d8), black = makeMat(C(0x111111), { roughness: 0.2 });
-      const head = new THREE.Group();
-      head.add(
-        solid(new THREE.SphereGeometry(HEAD_R, 32, 24), fur),
-        solid(new THREE.SphereGeometry(0.15, 20, 14).scale(1, 0.8, 0.8).translate(0, -0.08, 0.3), light),  // snout
-        solid(new THREE.SphereGeometry(0.055, 12, 8).translate(0, -0.03, 0.43), black),                     // nose
-        ...[-1, 1].flatMap((side) => [
-          solid(new THREE.SphereGeometry(0.13, 16, 12).translate(side * 0.28, 0.28, 0), fur),               // ears
-          solid(new THREE.SphereGeometry(0.075, 12, 8).scale(1, 1, 0.5).translate(side * 0.28, 0.28, 0.08), light),
-          solid(new THREE.SphereGeometry(0.045, 12, 8).translate(side * 0.13, 0.1, 0.34), black),          // eyes
-          solid(new THREE.ConeGeometry(0.09, 0.2, 12).rotateZ(side * Math.PI / 2).translate(side * 0.11, -HEAD_R - 0.02, 0.12), makeMat(C(0xd61f2c), PAINTED)), // bow tie
-        ]),
-      );
-      group.add(spring, head);
-      return {
-        group, head,
-        setSpring(s) { // s = 0 squashed in the box .. 1 fully out (overshoots while it wobbles)
-          spring.scale.y = Math.max(0.05, s);
-          head.position.y = BASE + LEN * Math.max(0.05, s) + HEAD_R;
-        },
-      };
-    })();
-    present.group.add(jack.group);
-
-    // ---------- 18 → steam locomotive pulling an open wagon, on a track across the scene ----------
-    const TRAIN_BOTTOM = -1.45, RAIL_TOP = 0.09, WHEEL_Z = 0.47;
-    const DRIVER_R = 0.34, DRIVER_X = [0.3, 1.05], CRANK = 0.17; // the two big driving wheels, and how far out their crank pins sit
-    const WHEELS = [[-1.75, 0.22], [-0.8, 0.22], ...DRIVER_X.map((x) => [x, DRIVER_R]), [1.78, 0.18]]; // [x, radius]: wagon, drivers, pilot wheel
-    const BOILER_Y = -0.5, BOILER_R = 0.4, WAGON_FLOOR = -0.89;
-    const CHIMNEY_TOP = new THREE.Vector3(1.9, 0.45, 0);
-    const alongTrain = (geo) => geo.rotateZ(Math.PI / 2); // lay a cylinder down along the train
-    const cowcatcher = new THREE.Shape([[2.16, -0.95], [2.52, -1.38], [2.16, -1.38]].map(([x, y]) => new THREE.Vector2(x, y)));
-    const sootBlack = { metalness: 0.6, roughness: 0.5 };
-    const train = buildModel([
-      { share: 0.17, color: C(0x1e6b3c), m: ENAMEL, geo: alongTrain(new THREE.CylinderGeometry(BOILER_R, BOILER_R, 1.15, 40)).translate(1.175, BOILER_Y, 0) },             // boiler
-      { share: 0.06, color: C(0x23262b), m: sootBlack, geo: alongTrain(new THREE.CylinderGeometry(BOILER_R + 0.02, BOILER_R + 0.02, 0.3, 40)).translate(1.9, BOILER_Y, 0) }, // smokebox
-      { share: 0.03, color: C(0xe0a800), m: BRASS, geo: new THREE.SphereGeometry(0.16, 20, 14).scale(1, 1.2, 1).translate(1.25, BOILER_Y + BOILER_R, 0) },                   // steam dome
-      { share: 0.15, color: C(0x1e6b3c), m: ENAMEL, geo: new RoundedBoxGeometry(0.8, 1.05, 0.86, 2, 0.04).translate(0.2, -0.425, 0) },                                      // cab
-      { share: 0.05, color: C(0x23262b), m: PAINTED, geo: new RoundedBoxGeometry(1.0, 0.1, 1.0, 2, 0.04).translate(0.2, 0.14, 0) },                                        // cab roof
-      { share: 0.12, color: C(0x23262b), m: STEEL, geos: [
-        new THREE.BoxGeometry(2.3, 0.14, 0.78).translate(0.95, -1.02, 0),  // running board
-        new THREE.BoxGeometry(1.5, 0.1, 0.7).translate(-1.275, -1.02, 0),  // wagon frame
-      ] },
-      { share: 0.05, color: C(0x23262b), m: sootBlack, geos: [ // chimney with a flared cap
-        new THREE.CylinderGeometry(0.1, 0.12, 0.5, 20).translate(CHIMNEY_TOP.x, 0.15, 0),
-        new THREE.CylinderGeometry(0.17, 0.11, 0.1, 20).translate(CHIMNEY_TOP.x, CHIMNEY_TOP.y - 0.05, 0),
-      ] },
-      { share: 0.2, color: C(0xa9713c), material: woodMat(0xa9713c, 1, 3, true), geos: [ // open wagon of planks: floor, sides and ends
-        new THREE.BoxGeometry(1.55, 0.08, 0.86).translate(-1.275, WAGON_FLOOR - 0.04, 0),
-        ...[0.41, -0.41].map((z) => new THREE.BoxGeometry(1.55, 0.26, 0.04).translate(-1.275, WAGON_FLOOR + 0.13, z)),
-        ...[-2.03, -0.52].map((x) => new THREE.BoxGeometry(0.04, 0.26, 0.86).translate(x, WAGON_FLOOR + 0.13, 0)),
-      ] },
-      // sampled for the morph only: the spinning wheels below take their place
-      { share: 0.17, color: C(0xc8161d), m: PAINTED, name: 'wheelPts', geos: WHEELS.flatMap(([x, r]) => [WHEEL_Z, -WHEEL_Z].map((z) =>
-        new THREE.CylinderGeometry(r, r, 0.07, 28).rotateX(Math.PI / 2).translate(x, TRAIN_BOTTOM + r, z))) },
-      // solid-only: brass boiler bands and whistle, smokebox door, cab windows, headlamp, buffer beam, cowcatcher, cylinders, coupling
-      { color: C(0xe0a800), m: BRASS, geos: [
-        ...[0.75, 1.15, 1.55].map((x) => new THREE.TorusGeometry(BOILER_R + 0.005, 0.018, 8, 40).rotateY(Math.PI / 2).translate(x, BOILER_Y, 0)),
-        new THREE.CylinderGeometry(0.035, 0.045, 0.2, 12).translate(0.8, BOILER_Y + BOILER_R + 0.08, 0),
-      ] },
-      { color: C(0x23262b), m: sootBlack, geo: new THREE.SphereGeometry(0.36, 24, 16).scale(0.22, 1, 1).translate(2.05, BOILER_Y, 0) },
-      { color: C(0x9fd8ff), m: { roughness: 0.05, metalness: 0.2 }, geo: new THREE.BoxGeometry(0.42, 0.34, 0.88).translate(0.22, -0.2, 0) },
-      { color: C(0x23262b), m: sootBlack, geo: alongTrain(new THREE.CylinderGeometry(0.08, 0.08, 0.12, 16)).translate(2.12, -0.14, 0) },
-      { color: C(0xfff2b0), m: { emissive: C(0xffd860), emissiveIntensity: 1 }, geo: new THREE.SphereGeometry(0.07, 16, 12).scale(0.4, 1, 1).translate(2.18, -0.14, 0) },
-      { color: C(0xc8161d), m: PAINTED, geos: [
-        new THREE.BoxGeometry(0.08, 0.22, 0.9).translate(2.13, -1.0, 0),
-        new THREE.ExtrudeGeometry(cowcatcher, { depth: 0.8, bevelEnabled: false }).translate(0, 0, -0.4),
-      ] },
-      { color: C(0x23262b), m: STEEL, geos: [
-        ...[0.5, -0.5].map((z) => alongTrain(new THREE.CylinderGeometry(0.09, 0.09, 0.34, 16)).translate(1.6, -0.98, z)),
-        rod([-0.53, -1.02, 0], [-0.2, -1.02, 0], 0.04),
-      ] },
-    ]);
-    train.named.wheelPts.visible = false;
-    // spoked wheels with steel tyres; each driving wheel carries a crank pin for the coupling rod
-    const wheelRed = makeMat(C(0xc8161d), PAINTED), tyre = makeMat(C(0xb9c1cc), STEEL);
-    const trainWheels = WHEELS.flatMap(([x, r]) => [WHEEL_Z, -WHEEL_Z].map((z) => {
-      const w = new THREE.Group(), bars = r === DRIVER_R ? 4 : 3;
-      w.position.set(x, TRAIN_BOTTOM + r, z);
-      w.userData.r = r;
-      w.add(
-        solid(new THREE.TorusGeometry(r - 0.035, 0.035, 10, 32), tyre),
-        solid(mergeGeometries(Array.from({ length: bars }, (_, k) => new THREE.BoxGeometry(2 * r - 0.08, 0.04, 0.04).rotateZ((k * Math.PI) / bars))), wheelRed),
-        solid(new THREE.CylinderGeometry(r * 0.3, r * 0.3, 0.1, 16).rotateX(Math.PI / 2), wheelRed),
-      );
-      if (r === DRIVER_R) w.add(solid(new THREE.CylinderGeometry(0.035, 0.035, 0.1, 10).rotateX(Math.PI / 2).translate(CRANK, 0, Math.sign(z) * 0.06), tyre));
-      train.group.add(w);
-      return w;
+    // ---------- 15 → seahorse in a fish tank: "5" = the seahorse (snout = top bar, back = stem, belly and curled tail = the loop), "1" = seaweed ----------
+    const TANK_BOTTOM = -1.45, TANK = { w: 3.9, h: 3.15, d: 1.4, x: 0.15 };
+    const HORSE_PIVOT = new THREE.Vector3(0.7, 0, 0), WEED_ROOT = new THREE.Vector3(-0.95, TANK_BOTTOM + 0.1, 0);
+    // the seahorse's body: a chain of overlapping balls along its spine, fat at the belly, thin at the curled tail tip
+    const horseSpine = new THREE.CatmullRomCurve3([
+      [0.5, 0.75], [0.6, 0.3], [0.78, -0.15], [0.75, -0.6], [0.5, -0.9], [0.32, -1.1],
+      [0.42, -1.3], [0.64, -1.27], [0.66, -1.07], [0.52, -1.04],
+    ].map(([x, y]) => new THREE.Vector3(x, y, 0)));
+    const horseBody = mergeGeometries(Array.from({ length: 70 }, (_, i) => {
+      const u = i / 69, p = horseSpine.getPointAt(u);
+      const r = u < 0.3 ? lerp(0.22, 0.33, u / 0.3) : 0.33 * (1 - (u - 0.3) / 0.7) ** 1.3 + 0.035;
+      return new THREE.SphereGeometry(r, 14, 10).translate(p.x, p.y, 0);
     }));
-    const trainRods = [1, -1].map((side) => {
-      const bar = solid(new THREE.BoxGeometry(DRIVER_X[1] - DRIVER_X[0] + 0.12, 0.05, 0.03), tyre);
-      bar.position.z = side * (WHEEL_Z + 0.085);
-      train.group.add(bar);
-      return bar;
+    const weedBlade = (x, top, sway) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(
+      Array.from({ length: 6 }, (_, k) => new THREE.Vector3(x + Math.sin(k * 1.3 + sway) * 0.1, lerp(WEED_ROOT.y, top, k / 5), -0.1))), 40, 0.06, 8, false);
+    const { w: TW, h: TH, d: TD } = TANK, TX0 = TANK.x - TW / 2, TX1 = TANK.x + TW / 2, TY1 = TANK_BOTTOM + TH;
+    const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x7fc8ff, transparent: true, opacity: 0.2, roughness: 0.05, depthWrite: false, side: THREE.DoubleSide });
+    const horseOrange = C(0xff8c1a);
+    const fishTank = buildModel([
+      { share: 0.4, color: horseOrange, m: { roughness: 0.5 }, name: 'horse', geo: horseBody },
+      { share: 0.08, color: horseOrange, m: { roughness: 0.5 }, name: 'horse', geos: [
+        new THREE.SphereGeometry(0.27, 24, 16).scale(1.15, 1, 0.85).translate(0.5, 1.02, 0), // head
+        rod([0.7, 1.0, 0], [1.25, 0.95, 0], 0.075),                                        // snout
+        new THREE.SphereGeometry(0.09, 12, 8).translate(1.25, 0.95, 0),
+        new THREE.ConeGeometry(0.08, 0.22, 12).rotateZ(0.4).translate(0.4, 1.3, 0),         // little crown
+      ] },
+      { share: 0.05, color: C(0xffd23f), m: { side: THREE.DoubleSide, roughness: 0.6 }, name: 'horse', geos: [ // fin on its back
+        clothTriangle([0.42, 0.35, 0], [0.12, 0.28, 0], [0.18, 0.0, 0], 0, 3),
+        clothTriangle([0.42, 0.35, 0], [0.18, 0.0, 0], [0.4, -0.12, 0], 0, 3),
+      ] },
+      { share: 0.02, color: C(0x111111), m: { roughness: 0.2 }, name: 'horse', geos: [1, -1].map((s) =>
+        new THREE.SphereGeometry(0.06, 12, 8).translate(0.6, 1.1, s * 0.22)) }, // eyes
+      { share: 0.3, color: C(0x2fae5a), m: { roughness: 0.6 }, name: 'weed', geos: [
+        weedBlade(-0.95, 1.1, 0), weedBlade(-1.3, 0.2, 1.5), weedBlade(-0.6, 0.45, 3),
+      ] },
+      { share: 0.1, color: C(0xe8d29a), m: MATTE, geo: new THREE.BoxGeometry(TW - 0.06, 0.12, TD - 0.06).translate(TANK.x, TANK_BOTTOM + 0.06, 0) }, // sand
+      { share: 0.05, color: C(0x8a8f99), m: { roughness: 0.4 }, geos: [[-1.5, 0.3], [-0.3, -0.2], [0.2, 0.35], [1.4, 0.1], [1.8, -0.3]].map(([x, z]) =>
+        new THREE.SphereGeometry(0.1, 12, 8).scale(1.3, 0.7, 1).translate(x, TANK_BOTTOM + 0.13, z)) }, // pebbles
+      // solid-only: the glass and its black frame
+      { name: 'glass', material: glassMat, geo: new THREE.BoxGeometry(TW, TH, TD).translate(TANK.x, TANK_BOTTOM + TH / 2, 0) },
+      { color: C(0x1b1b1f), m: PAINTED, geos: [
+        ...[[TX0, -TD / 2], [TX1, -TD / 2], [TX0, TD / 2], [TX1, TD / 2]].map(([x, z]) => rod([x, TANK_BOTTOM, z], [x, TY1, z], 0.035)),
+        ...[TANK_BOTTOM, TY1].flatMap((y) => [
+          rod([TX0, y, -TD / 2], [TX1, y, -TD / 2], 0.035), rod([TX0, y, TD / 2], [TX1, y, TD / 2], 0.035),
+          rod([TX0, y, -TD / 2], [TX0, y, TD / 2], 0.035), rod([TX1, y, -TD / 2], [TX1, y, TD / 2], 0.035),
+        ]),
+      ] },
+    ]);
+    fishTank.named.glass.traverse((o) => { o.castShadow = false; }); // the glass must not darken what is inside
+    setPivot(fishTank.named.horse, HORSE_PIVOT.x, HORSE_PIVOT.y, HORSE_PIVOT.z);
+    setPivot(fishTank.named.weed, WEED_ROOT.x, WEED_ROOT.y, WEED_ROOT.z);
+    const bubbleMat = new THREE.MeshStandardMaterial({ color: 0xe8f6ff, transparent: true, opacity: 0.6, roughness: 0.1 });
+    const BUBBLE_X = [-1.0, -1.25, 1.3, 1.45, 0.1];
+    const bubbles = Array.from({ length: 10 }, (_, i) => {
+      const b = solid(new THREE.SphereGeometry(0.035 + (i % 3) * 0.02, 12, 8), bubbleMat);
+      b.castShadow = false;
+      fishTank.group.add(b);
+      return b;
     });
-    // every wheel rolls by its own radius; the coupling rods ride round on the drivers' crank pins
-    function turnWheels(dist) {
-      trainWheels.forEach((w) => { w.rotation.z = -dist / w.userData.r; });
-      const a = -dist / DRIVER_R;
-      trainRods.forEach((bar) => {
-        bar.position.x = (DRIVER_X[0] + DRIVER_X[1]) / 2 + Math.cos(a) * CRANK;
-        bar.position.y = TRAIN_BOTTOM + DRIVER_R + Math.sin(a) * CRANK;
+
+    // ---------- 16 → snail and flower: "6" = the snail (loop = round shell, rising stroke = its neck), "1" = the flower ----------
+    const GARDEN_BOTTOM = -1.45;
+    const SHELL = new THREE.Vector3(1.0, -0.55, 0), SHELL_R = 0.7, SHELL_FLAT = 0.6;
+    const SNAIL_PIVOT = new THREE.Vector3(1.0, GARDEN_BOTTOM, 0), EYES_PIVOT = new THREE.Vector3(0.38, 0.35, 0);
+    const FLOWER = new THREE.Vector3(-0.95, 1.05, 0.05); // centre of the flower head
+    // the stripe winding into the middle of the shell, lying on its front face
+    const shellSpiral = new THREE.CatmullRomCurve3(Array.from({ length: 80 }, (_, i) => {
+      const a = (i / 79) * Math.PI * 2 * 2.6, r = (SHELL_R - 0.06) * (1 - i / 85);
+      return new THREE.Vector3(SHELL.x + Math.cos(a) * r, SHELL.y + Math.sin(a) * r, SHELL_FLAT * Math.sqrt(Math.max(0, SHELL_R ** 2 - r * r)) + 0.01);
+    }));
+    const snailNeck = new THREE.CatmullRomCurve3([[0.3, -1.25], [0.22, -0.65], [0.3, -0.1], [0.38, 0.2]].map(([x, y]) => new THREE.Vector3(x, y, 0)));
+    const snailSkin = C(0xd9c48a);
+    const petalAngles = Array.from({ length: 8 }, (_, k) => (k / 8) * Math.PI * 2);
+    const garden = buildModel([
+      // the snail
+      { share: 0.36, color: C(0xc8742c), m: { roughness: 0.35, clearcoat: 0.6 }, name: 'snail',
+        geo: new THREE.SphereGeometry(SHELL_R, 40, 28).scale(1, 1, SHELL_FLAT).translate(SHELL.x, SHELL.y, 0) },
+      { share: 0.06, color: C(0x7a3f12), m: { roughness: 0.4 }, name: 'snail', geo: new THREE.TubeGeometry(shellSpiral, 200, 0.035, 8, false) },
+      { share: 0.16, color: snailSkin, m: { roughness: 0.45 }, name: 'snail', geos: [
+        new THREE.CapsuleGeometry(0.15, 1.6, 6, 16).rotateZ(Math.PI / 2).scale(1, 0.75, 1.2).translate(1.0, GARDEN_BOTTOM + 0.12, 0), // foot
+        new THREE.TubeGeometry(snailNeck, 40, 0.14, 12, false),
+        new THREE.SphereGeometry(0.2, 20, 14).translate(0.38, 0.25, 0), // head
+      ] },
+      { share: 0.04, color: snailSkin, m: { roughness: 0.45 }, name: 'eyes', geos: [
+        rod([0.32, 0.38, 0], [0.15, 0.85, 0], 0.03), rod([0.45, 0.38, 0], [0.56, 0.84, 0], 0.03),
+      ] },
+      { share: 0.02, color: C(0x222222), m: { roughness: 0.2 }, name: 'eyes', geos: [[0.15, 0.85], [0.56, 0.84]].map(([x, y]) =>
+        new THREE.SphereGeometry(0.07, 12, 8).translate(x, y, 0)) },
+      // the flower: stem, leaves, petals round a yellow middle
+      { share: 0.12, color: C(0x2f9e44), m: { roughness: 0.6 }, geos: [
+        rod([FLOWER.x, GARDEN_BOTTOM, 0], [FLOWER.x, FLOWER.y - 0.1, 0], 0.05),
+        new THREE.SphereGeometry(0.2, 16, 10).scale(1.6, 0.5, 0.4).rotateZ(0.5).translate(FLOWER.x - 0.3, -0.55, 0),
+        new THREE.SphereGeometry(0.2, 16, 10).scale(1.6, 0.5, 0.4).rotateZ(-0.5).translate(FLOWER.x + 0.3, -0.15, 0),
+        new THREE.SphereGeometry(0.3, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2).scale(1.2, 0.5, 1).translate(FLOWER.x, GARDEN_BOTTOM, 0), // tuft at its foot
+      ] },
+      { share: 0.18, color: C(0xff5fa2), m: { roughness: 0.5 }, name: 'petals', geos: petalAngles.map((a) =>
+        new THREE.SphereGeometry(0.17, 16, 10).scale(1, 0.55, 0.3).rotateZ(a).translate(FLOWER.x + Math.cos(a) * 0.3, FLOWER.y + Math.sin(a) * 0.3, FLOWER.z)) },
+      { share: 0.06, color: C(0xffd23f), m: { roughness: 0.5 }, geo: new THREE.SphereGeometry(0.16, 20, 14).scale(1, 1, 0.5).translate(FLOWER.x, FLOWER.y, FLOWER.z + 0.04) },
+    ]);
+    setPivot(garden.named.snail, SNAIL_PIVOT.x, SNAIL_PIVOT.y, SNAIL_PIVOT.z);
+    setPivot(garden.named.eyes, EYES_PIVOT.x, EYES_PIVOT.y, EYES_PIVOT.z);
+    setPivot(garden.named.petals, FLOWER.x, FLOWER.y, FLOWER.z);
+    // a butterfly that flutters round the flower (solid-only)
+    const butterfly = (() => {
+      const g = new THREE.Group();
+      const wingMat = makeMat(C(0x7a4dff), { side: THREE.DoubleSide, roughness: 0.6 });
+      g.add(solid(new THREE.CapsuleGeometry(0.025, 0.16, 4, 8).rotateZ(Math.PI / 2), makeMat(C(0x222222), MATTE)));
+      const wings = [1, -1].map((side) => { // each wing hinges on the body (the x axis) and flaps about it
+        const w = new THREE.Group();
+        w.add(solid(mergeGeometries([
+          clothTriangle([0.02, 0, 0], [0.2, 0, side * 0.24], [-0.06, 0, side * 0.2], 0, 2),
+          clothTriangle([-0.02, 0, 0], [-0.06, 0, side * 0.2], [-0.18, 0, side * 0.12], 0, 2),
+        ]), wingMat));
+        g.add(w);
+        return w;
       });
-    }
-    turnWheels(0);
-    [-1.72, -0.83].forEach((x, i) => { // presents riding in the wagon
-      const g = makeGift(GIFT_COLORS[i + 1]);
-      g.scale.setScalar(0.75);
-      g.position.set(x, WAGON_FLOOR + GIFT.h * 0.375, 0);
-      train.group.add(g);
-    });
-    // a little Santa riding in the wagon between the presents, facing the camera
-    const trainSanta = makeSanta();
-    trainSanta.scale.setScalar(0.4);
-    trainSanta.position.set(-1.275, WAGON_FLOOR, 0);
-    trainSanta.rotation.y = -Math.PI / 2;
-    train.group.add(trainSanta);
-    const track = (() => {
-      // steel rails on wooden sleepers, bedded in a strip of gravel
-      const rails = [WHEEL_Z, -WHEEL_Z].map((z) => new THREE.BoxGeometry(40, 0.04, 0.06).translate(0, GROUND_Y + RAIL_TOP - 0.02, z));
-      const sleepers = [];
-      for (let x = -20; x <= 20; x += 0.45) sleepers.push(new THREE.BoxGeometry(0.18, 0.05, 1.3).translate(x, GROUND_Y + 0.035, 0));
-      const gravel = makeMat(C(0x8c857a), MATTE);
-      const group = new THREE.Group();
-      group.add(
-        solid(mergeGeometries(rails), makeMat(C(0x8d939c), STEEL)),
-        solid(mergeGeometries(sleepers), makeMat(C(0x5e4026), MATTE)),
-        solid(new THREE.BoxGeometry(40, 0.02, 1.7).translate(0, GROUND_Y + 0.01, 0), gravel),
-      );
-      group.visible = false;
-      scene.add(group);
-      return group;
+      g.visible = false;
+      garden.group.add(g);
+      return { group: g, wings };
     })();
+
+    // ---------- 17 → two street lamps: "7" = a lamp post bent over at the top with a lantern hanging from its arm,
+    //            "1" = a straight post with a round lamp, and a street-name sign as the little flag ----------
+    const LAMPS_BOTTOM = -1.45;
+    const POST7_X = 1.3, ARM_Y = 1.45, ARM_END_X = 0.4, LANTERN_Y = 1.1;
+    const POST1_X = -0.95, GLOBE_Y = 1.22;
+    const lampIron = C(0x2b3a33);
+    const lanternMat = new THREE.MeshStandardMaterial({ color: 0xfff2b0, emissive: 0xffc860, emissiveIntensity: 0, roughness: 0.2 });
+    const globeMat = new THREE.MeshStandardMaterial({ color: 0xfff2b0, emissive: 0xffc860, emissiveIntensity: 0, roughness: 0.2 });
+    const lampTop7 = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(POST7_X, ARM_Y - 0.25, 0), new THREE.Vector3(POST7_X - 0.06, ARM_Y - 0.06, 0), new THREE.Vector3(POST7_X - 0.25, ARM_Y, 0),
+    ]);
+    const lamps = buildModel([
+      { share: 0.4, color: lampIron, m: ENAMEL, geos: [
+        rod([POST7_X, LAMPS_BOTTOM, 0], [POST7_X, ARM_Y - 0.25, 0], 0.07),          // the "7" post...
+        new THREE.TubeGeometry(lampTop7, 16, 0.07, 10, false),                       // ...bending over...
+        rod([POST7_X - 0.25, ARM_Y, 0], [ARM_END_X - 0.08, ARM_Y, 0], 0.06),         // ...into the arm
+        rod([POST1_X, LAMPS_BOTTOM, 0], [POST1_X, GLOBE_Y - 0.2, 0], 0.07),         // the "1" post
+      ] },
+      { share: 0.1, color: lampIron, m: ENAMEL, geos: [POST7_X, POST1_X].flatMap((x) => [ // heavy bases
+        new THREE.CylinderGeometry(0.14, 0.2, 0.35, 20).translate(x, LAMPS_BOTTOM + 0.175, 0),
+        new THREE.CylinderGeometry(0.1, 0.1, 0.06, 16).translate(x, LAMPS_BOTTOM + 0.4, 0),
+      ]) },
+      { share: 0.12, color: lampIron, m: ENAMEL, geos: [
+        rod([ARM_END_X, ARM_Y, 0], [ARM_END_X, LANTERN_Y + 0.22, 0], 0.025),                                 // hanger
+        new THREE.ConeGeometry(0.22, 0.14, 6).translate(ARM_END_X, LANTERN_Y + 0.2, 0),                     // lantern roof
+        new THREE.CylinderGeometry(0.1, 0.13, 0.06, 6).translate(ARM_END_X, LANTERN_Y - 0.16, 0),           // lantern base
+        new THREE.CylinderGeometry(0.12, 0.08, 0.1, 16).translate(POST1_X, GLOBE_Y - 0.2, 0),                // globe holder
+      ] },
+      { share: 0.12, color: C(0xfff2b0), material: lanternMat, geo: new THREE.CylinderGeometry(0.16, 0.11, 0.3, 6).translate(ARM_END_X, LANTERN_Y, 0) },
+      { share: 0.16, color: C(0xfff2b0), material: globeMat, geo: new THREE.SphereGeometry(0.24, 24, 16).translate(POST1_X, GLOBE_Y, 0) },
+      { share: 0.1, color: C(0x2a6fd6), m: ENAMEL, geo: new THREE.BoxGeometry(0.5, 0.2, 0.04).translate(POST1_X - 0.3, 0.75, 0) }, // street sign
+    ]);
+    const lampLights = [[ARM_END_X, LANTERN_Y - 0.1], [POST1_X, GLOBE_Y]].map(([x, y]) => {
+      const l = new THREE.PointLight(0xffc860, 0, 7);
+      l.position.set(x, y, 0.3);
+      lamps.group.add(l);
+      return l;
+    });
+    // fireflies that come out once it is dark (solid-only, glowing)
+    const fireflyMat = new THREE.MeshBasicMaterial({ color: 0xd8ff6a, toneMapped: false });
+    const fireflies = Array.from({ length: 12 }, () => {
+      const f = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 6), fireflyMat);
+      f.visible = false;
+      lamps.group.add(f);
+      return f;
+    });
+
+    // ---------- 18 → snowman with a broom: "8" = the snowman (as for 8), "1" = the broom in his stick hand ----------
+    const BROOM_X = -0.95, BROOM_HAND = new THREE.Vector3(BROOM_X, 0.55, 0); // where his left twig hand holds it (snowman model space)
+    const broomSnowman = buildSnowman(0.75, [
+      { share: 0.08, color: C(0x8f5a2a), m: WOOD, name: 'broom', geo: rod([BROOM_X, -0.85, 0], [BROOM_X, 1.45, 0], 0.045) },               // handle
+      { share: 0.1, color: C(0xd9a441), m: MATTE, name: 'broom', geo: new THREE.CylinderGeometry(0.1, 0.32, 0.6, 20).translate(BROOM_X, -1.15, 0) }, // bristles
+      { share: 0.02, color: C(0xd92b2b), m: MATTE, name: 'broom', geo: new THREE.CylinderGeometry(0.12, 0.12, 0.08, 20).translate(BROOM_X, -0.88, 0) }, // binding
+    ]);
+    setPivot(broomSnowman.named.broom, BROOM_HAND.x, BROOM_HAND.y, BROOM_HAND.z); // swings about his hand
 
     // ---------- 19 → hot-air balloon with a little Santa waving from the basket ----------
     const BALLOON_BOTTOM = -1.45;
@@ -2600,75 +2429,57 @@
     balloonSanta.rotation.y = -Math.PI / 2; // faces the camera
     balloon.group.add(balloonFlame, balloonLight, balloonSanta);
 
-    // ---------- 20 → birthday cake on a stand: two iced tiers, chocolate drips, piped cream, sprinkles, cherries, candles ----------
-    const CAKE_BOTTOM = -1.45, CAKE_TOP = 0.03, STAND_TOP = CAKE_BOTTOM + 0.32, TIER_SPLIT = -0.5; // TIER_SPLIT: where the top tier sits on the bottom one
-    const TIER_R = [1.4, 0.92];
-    const cakeCandleAt = (i) => {
-      const a = (i * Math.PI) / 3 + Math.PI / 6;
-      return [Math.cos(a) * 0.5, Math.sin(a) * 0.5];
-    };
-    const cakeCandle = (i) => {
-      const [x, z] = cakeCandleAt(i);
-      return new THREE.CylinderGeometry(0.04, 0.04, 0.5, 16).translate(x, CAKE_TOP + 0.25, z);
-    };
-    const ringOf = (n, fn) => Array.from({ length: n }, (_, k) => fn((k / n) * Math.PI * 2, k)); // n things set round in a ring
-    // porcelain cake stand [radius, height]: foot, stem, and a wide plate with a lip
-    const standProfile = [[0, 0], [0.75, 0], [0.78, 0.03], [0.6, 0.07], [0.2, 0.12], [0.16, 0.2], [0.3, 0.26], [1.7, 0.29], [1.75, 0.32], [0, 0.32]]
-      .map(([r, y]) => new THREE.Vector2(r, CAKE_BOTTOM + y));
-    const icing = { roughness: 0.45, clearcoat: 0.15, clearcoatRoughness: 0.6, sheen: 0.6, sheenColor: C(0xffffff), sheenRoughness: 0.5 }; // smooth fondant
-    const tier = (r, y0, y1) => [ // a tier with its top edge rounded off
-      new THREE.CylinderGeometry(r, r, y1 - y0 - 0.04, 64).translate(0, (y0 + y1 - 0.04) / 2, 0),
-      new THREE.CylinderGeometry(r - 0.04, r - 0.04, 0.04, 64).translate(0, y1 - 0.02, 0),
-      new THREE.TorusGeometry(r - 0.04, 0.04, 10, 64).rotateX(Math.PI / 2).translate(0, y1 - 0.04, 0),
-    ];
-    // a dollop of piped cream
-    const dollop = (x, y, z, s = 1) => new THREE.SphereGeometry(0.075 * s, 12, 8).scale(1, 0.85, 1).translate(x, y, z);
-    const sprinkles = (seed) => mergeGeometries(Array.from({ length: 24 }, (_, k) => { // scattered on the ledge of the bottom tier
-      const a = seed + k * 2.4 + rand() * 0.5, r = 1.0 + rand() * 0.22;
-      return new THREE.CapsuleGeometry(0.012, 0.045, 3, 6).rotateZ(Math.PI / 2).rotateY(rand() * Math.PI).translate(Math.cos(a) * r, TIER_SPLIT + 0.012, Math.sin(a) * r);
-    }));
-    const candleWick = (i) => {
-      const [x, z] = cakeCandleAt(i);
-      return new THREE.CylinderGeometry(0.006, 0.006, 0.05, 6).translate(x, CAKE_TOP + 0.52, z);
-    };
-    const chocolate = { roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.1 };
-    const cake = buildModel([
-      { share: 0.12, color: C(0xf7f7f4), m: { roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05, side: THREE.DoubleSide }, geo: new THREE.LatheGeometry(standProfile, 64) },
-      { share: 0.34, color: C(0xf7c6d9), m: icing, geos: tier(TIER_R[0], STAND_TOP, TIER_SPLIT) },
-      { share: 0.22, color: C(0xfff6e8), m: icing, geos: tier(TIER_R[1], TIER_SPLIT, CAKE_TOP) },
-      { share: 0.1, color: C(0x4a2412), m: chocolate, geos: [ // chocolate poured over the top tier, running down its side
-        new THREE.CylinderGeometry(TIER_R[1] - 0.03, TIER_R[1] - 0.03, 0.02, 64).translate(0, CAKE_TOP + 0.005, 0),
-        new THREE.TorusGeometry(TIER_R[1] - 0.03, 0.045, 10, 64).rotateX(Math.PI / 2).translate(0, CAKE_TOP - 0.03, 0),
-        mergeGeometries(ringOf(18, (a, k) => {
-          const len = 0.08 + ((k * 7) % 5) * 0.05;
-          return new THREE.CapsuleGeometry(0.04, len, 4, 8).translate(Math.cos(a) * (TIER_R[1] + 0.005), CAKE_TOP - 0.05 - len / 2, Math.sin(a) * (TIER_R[1] + 0.005));
-        })),
+    // ---------- 20 → duck and egg: "2" = the duck (arc = head, diagonal = neck, base = body), "0" = the egg in its nest ----------
+    const POND_BOTTOM = -1.45;
+    const DUCK_PIVOT = new THREE.Vector3(-0.75, -1.0, 0); // middle of the duck's body: she turns round about it
+    const EGG = new THREE.Vector3(0.95, -0.55, 0), EGG_R = 0.5, EGG_TALL = 1.3, EGG_SPLIT = 0.42; // the shell breaks a bit above the middle
+    const EGG_TOP_PIVOT = new THREE.Vector3(EGG.x, EGG.y + EGG_R * EGG_TALL * 0.7, 0);
+    const duckNeck = new THREE.CatmullRomCurve3([[-1.18, 0.2], [-1.08, -0.15], [-1.25, -0.6]].map(([x, y]) => new THREE.Vector3(x, y, 0)));
+    const duckWhite = C(0xf6f4ee), duckOrange = C(0xff9a1f);
+    const eggShell = { roughness: 0.6, side: THREE.DoubleSide };
+    const eggHalf = (from, len) => new THREE.SphereGeometry(EGG_R, 32, 20, 0, Math.PI * 2, from, len).scale(1, EGG_TALL, 1).translate(EGG.x, EGG.y, EGG.z);
+    const duckEgg = buildModel([
+      // the duck, facing left like the "2"
+      { share: 0.32, color: duckWhite, m: { roughness: 0.7 }, name: 'duck', geos: [
+        new THREE.SphereGeometry(1, 32, 20).scale(0.85, 0.45, 0.5).translate(-0.75, -1.0, 0),            // body
+        new THREE.ConeGeometry(0.2, 0.45, 16).rotateZ(-1.1).translate(0.1, -0.8, 0),                    // tail feathers
+        new THREE.TubeGeometry(duckNeck, 30, 0.17, 12, false),                                          // neck
+        new THREE.SphereGeometry(0.33, 24, 16).translate(-1.2, 0.35, 0),                                // head
       ] },
-      { share: 0.08, color: C(0xfffdf5), m: { roughness: 0.6 }, geos: [ // piped cream: round the foot of each tier, and under the cherries
-        mergeGeometries(ringOf(40, (a) => dollop(Math.cos(a) * (TIER_R[0] + 0.02), STAND_TOP + 0.05, Math.sin(a) * (TIER_R[0] + 0.02)))),
-        mergeGeometries(ringOf(28, (a) => dollop(Math.cos(a) * (TIER_R[1] + 0.03), TIER_SPLIT + 0.05, Math.sin(a) * (TIER_R[1] + 0.03)))),
-        mergeGeometries(ringOf(8, (a) => dollop(Math.cos(a) * 0.74, CAKE_TOP + 0.05, Math.sin(a) * 0.74, 1.2))),
+      { share: 0.06, color: C(0xe4e0d4), m: { roughness: 0.7 }, name: 'duck', geos: [1, -1].map((s) => // wings, one each side
+        new THREE.SphereGeometry(1, 20, 12).scale(0.55, 0.28, 0.1).rotateZ(0.15).translate(-0.6, -0.9, s * 0.45)) },
+      { share: 0.06, color: duckOrange, m: { roughness: 0.4 }, name: 'duck',
+        geo: new THREE.ConeGeometry(0.11, 0.35, 16).rotateZ(Math.PI / 2).scale(1, 0.55, 1).translate(-1.62, 0.3, 0) }, // beak
+      { share: 0.01, color: C(0x111111), m: { roughness: 0.2 }, name: 'duck', geos: [1, -1].map((s) =>
+        new THREE.SphereGeometry(0.05, 12, 8).translate(-1.33, 0.45, s * 0.27)) }, // eyes, one each side so they show when she turns
+      // the egg, in two parts so it can hatch, sitting in a nest of straw
+      { share: 0.1, color: C(0xfff3d6), m: eggShell, name: 'eggTop', geo: eggHalf(0, Math.PI * EGG_SPLIT) },
+      { share: 0.25, color: C(0xfff3d6), m: eggShell, name: 'eggBottom', geo: eggHalf(Math.PI * EGG_SPLIT, Math.PI * (1 - EGG_SPLIT)) },
+      { share: 0.2, color: C(0x9b6b33), m: MATTE, geos: [
+        new THREE.TorusGeometry(0.55, 0.18, 12, 32).rotateX(Math.PI / 2).scale(1, 0.7, 1).translate(EGG.x, POND_BOTTOM + 0.13, 0),
+        ...Array.from({ length: 8 }, (_, k) => { // stray bits of straw
+          const a = (k / 8) * Math.PI * 2;
+          return rod([EGG.x + Math.cos(a) * 0.45, POND_BOTTOM + 0.2, Math.sin(a) * 0.45], [EGG.x + Math.cos(a + 0.5) * 0.85, POND_BOTTOM + 0.05, Math.sin(a + 0.5) * 0.85], 0.015);
+        }),
       ] },
-      { share: 0.035, color: C(0x4fb8ff), material: new THREE.MeshStandardMaterial({ map: spiralTexture('#4fb8ff', '#ffffff', 4), roughness: 0.5 }), geos: [0, 2, 4].map(cakeCandle) },
-      { share: 0.035, color: C(0xffd23f), material: new THREE.MeshStandardMaterial({ map: spiralTexture('#ffd23f', '#ffffff', 4), roughness: 0.5 }), geos: [1, 3, 5].map(cakeCandle) },
-      { share: 0.07, color: C(0xc8102e), m: { roughness: 0.12, clearcoat: 1 }, geos: ringOf(8, (a) => // a glossy cherry on each dollop
-        new THREE.SphereGeometry(0.075, 16, 12).translate(Math.cos(a) * 0.74, CAKE_TOP + 0.17, Math.sin(a) * 0.74)) },
-      // solid-only: cherry stalks, candle wicks, sprinkles in three colours
-      { color: C(0x4a7a2a), m: MATTE, geos: ringOf(8, (a) =>
-        rod([Math.cos(a) * 0.74, CAKE_TOP + 0.23, Math.sin(a) * 0.74], [Math.cos(a + 0.12) * 0.8, CAKE_TOP + 0.36, Math.sin(a + 0.12) * 0.8], 0.008)) },
-      { color: C(0x222222), m: MATTE, geo: mergeGeometries([0, 1, 2, 3, 4, 5].map(candleWick)) },
-      ...[0xff3d7f, 0x35c46a, 0x2fb4ff].map((hex, i) => ({ color: C(hex), m: { roughness: 0.4 }, geo: sprinkles(i * 0.8) })),
     ]);
-    const cakeFlames = Array.from({ length: 6 }, (_, i) => {
-      const [x, z] = cakeCandleAt(i);
-      const f = makeFlame(0.9);
-      f.position.set(x, CAKE_TOP + 0.52, z);
-      cake.group.add(f);
-      return f;
-    });
-    const cakeLight = new THREE.PointLight(0xffa040, 0, 7);
-    cakeLight.position.set(0, 1.2, 0.8);
-    cake.group.add(cakeLight);
+    setPivot(duckEgg.named.duck, DUCK_PIVOT.x, DUCK_PIVOT.y, DUCK_PIVOT.z);
+    setPivot(duckEgg.named.eggTop, EGG_TOP_PIVOT.x, EGG_TOP_PIVOT.y, EGG_TOP_PIVOT.z);
+    setPivot(duckEgg.named.eggBottom, EGG.x, POND_BOTTOM + 0.2, 0); // rocks on its bottom
+    // the duckling that hatches (solid-only, hidden in the egg until then), facing its mother
+    const duckling = (() => {
+      const g = new THREE.Group();
+      const yellow = makeMat(C(0xffd23f), MATTE), orange = makeMat(duckOrange, { roughness: 0.4 }), black = makeMat(C(0x111111), { roughness: 0.2 });
+      g.add(
+        solid(new THREE.SphereGeometry(0.22, 20, 14).scale(1.15, 0.95, 1), yellow),
+        solid(new THREE.SphereGeometry(0.16, 20, 14).translate(-0.12, 0.25, 0), yellow),
+        solid(new THREE.ConeGeometry(0.06, 0.16, 12).rotateZ(Math.PI / 2).translate(-0.33, 0.23, 0), orange),
+        ...[1, -1].map((s) => solid(new THREE.SphereGeometry(0.03, 10, 8).translate(-0.2, 0.3, s * 0.12), black)),
+      );
+      g.visible = false;
+      duckEgg.group.add(g);
+      return g;
+    })();
 
     // ---------- particle system: carries the digit's shape across to the object's shape ----------
     const geometry = new THREE.BufferGeometry();
@@ -3475,54 +3286,58 @@
         },
       },
       13: {
-        digit: buildNumber(13), model: kite, restY: GROUND_Y - KITE_BOTTOM,
+        digit: buildNumber(13), model: bow, restY: GROUND_Y - BOW_BOTTOM,
         reset() {
-          kiteString.visible = false;
-          kite.named.tail.rotation.z = 0;
+          this.placeArrow(ARROW_X, 0, 0, 0);
+          bow.named.arrow.scale.setScalar(1);
+          setBowString(BOW_TOP.x);
+        },
+        placeArrow(x, y, z, angle) { // x, y, z = the arrow's middle; angle 0 = standing up, -π/2 = pointing right
+          bow.named.arrow.position.set(x, y, z);
+          bow.named.arrow.rotation.z = angle;
         },
         enter() {
-          this.wind = loops.wind();
-          this.wind.set(0.06, 1.5);
-          resetFigure(santa);
-          santa.visible = true;
-          santa.position.set(-7, GROUND_Y, 0);
-          this.rest = stage.position.clone();
-          this.mode = 'walk';
-          this.modeT = 0;
-          status('Santa wants to fly a kite! 🪁');
+          this.round = -1;
+          watcher.start(-3.1);
+          status('A bow and arrow! Take aim... 🏹');
         },
         update(dt, t) {
-          const STAND_X = -3.6, d = santa.userData;
-          this.modeT += dt;
-          kite.named.tail.rotation.z = Math.sin(t * 4) * 0.25;
-          if (this.mode === 'walk') {
-            santa.position.x = Math.min(STAND_X, santa.position.x + 1.2 * dt);
-            poseWalk(santa, now, true, 0);
-            if (santa.position.x === STAND_X) {
-              this.mode = 'fly';
-              this.modeT = 0;
-              this.wind.set(0.14, 1.5);
-              sfx.whoosh();
-              sfx.hoho(0.5);
-              status(again('Up goes the kite! 🪁'));
-            }
-            return;
+          watcher.update(dt);
+          // every 6 s: the arrow lies down on the string, the string is drawn back, and the arrow flies into the target
+          const PERIOD = 6, LIFT = 1.0, DRAWN = 2.0, LOOSE = 2.4, HIT = 2.62, FADE = 5.3;
+          const c = t % PERIOD, round = Math.floor(t / PERIOD), arrow = bow.named.arrow;
+          if (round !== this.round) {
+            this.round = round;
+            this.loosed = this.hit = false;
+            if (round > 0) arrow.scale.setScalar(0.001); // a fresh arrow grows back in
           }
-          // the kite climbs on the breeze and dances there; Santa holds the string up towards it
-          poseWalk(santa, now, false, 0);
-          d.arms[0].shoulder.rotation.set(0, 0, 2.0 + Math.sin(now * 2) * 0.1);
-          d.arms[0].elbow.rotation.z = 0.3;
-          const k = easeInOut(Math.min(1, this.modeT / 3.5));
-          stage.position.set(
-            this.rest.x + k * 1.2 + Math.sin(now * 0.7) * 0.3 * k,
-            this.rest.y + k * 2.2 + Math.sin(now * 1.3) * 0.18 * k, 0);
-          stage.rotation.z = (Math.sin(now * 1.7) * 0.15 - 0.1) * k;
-          santa.updateMatrixWorld(true);
-          stage.updateMatrixWorld(true);
-          kiteString.visible = true;
-          stringBetween(kiteString, d.hand.getWorldPosition(new THREE.Vector3()), stage.localToWorld(KITE_BRIDLE.clone()), 0.05 + 0.25 * k);
+          arrow.scale.setScalar(c < FADE ? Math.min(1, arrow.scale.x + dt * 3) : Math.max(0.001, 1 - (c - FADE) / 0.5));
+          let pull = BOW_TOP.x;
+          if (c < LIFT) { // up it floats, turning to point at the target, and settles on the string
+            const k = easeInOut(c / LIFT);
+            this.placeArrow(lerp(ARROW_X, BOW_TOP.x + ARROW_TAIL, k), Math.sin(k * Math.PI) * 0.7, k * NOCK_Z, -k * Math.PI / 2);
+          } else if (c < LOOSE) { // the string is drawn back, taking the arrow with it
+            pull = BOW_TOP.x - BOW_DRAW * easeInOut(Math.min(1, (c - LIFT) / (DRAWN - LIFT)));
+            this.placeArrow(pull + ARROW_TAIL, 0, NOCK_Z, -Math.PI / 2);
+          } else { // let go! the string snaps straight and the arrow flies into the target, quivering as it sticks
+            if (!this.loosed) { this.loosed = true; sfx.swish(); }
+            const f = Math.min(1, (c - LOOSE) / (HIT - LOOSE));
+            const from = BOW_TOP.x - BOW_DRAW + ARROW_TAIL, to = HIT_X + 0.12 - ARROW_TIP;
+            const quiver = f === 1 ? Math.sin((c - HIT) * 40) * 0.06 * Math.exp(-(c - HIT) * 4) : 0;
+            this.placeArrow(lerp(from, to, f), 0, NOCK_Z, -Math.PI / 2 + quiver);
+            if (f === 1 && !this.hit) {
+              this.hit = true;
+              sfx.tock();
+              sfx.thud();
+              sfx.clap();
+              sfx.hoho(0.4);
+              watcher.react = 'cheer';
+              status(again('Bullseye! 🎯'));
+            }
+          }
+          if (this.hit && c > HIT + 1.8) watcher.react = 'wave';
+          setBowString(pull);
         },
-        lookY: () => clamp((stage.position.y + 0.45) * 0.35, -0.4, 1.2), // the camera tilts up after it
       },
       14: {
         digit: buildNumber(14), model: boat, restY: GROUND_Y - BOAT_BOTTOM - BOAT_SINK, bounce: false,
@@ -3554,196 +3369,163 @@
         },
       },
       15: {
-        digit: buildNumber(15), model: football, restY: GROUND_Y - GOAL_B,
+        digit: buildNumber(15), model: fishTank, restY: GROUND_Y - TANK_BOTTOM,
         reset() {
-          this.ballAt(ZERO);
-          football.named.ball.scale.setScalar(1);
-          football.named.ball.rotation.z = 0;
-          football.named.net.scale.setScalar(1);
+          fishTank.named.horse.position.copy(HORSE_PIVOT);
+          fishTank.named.horse.rotation.z = 0;
+          fishTank.named.weed.rotation.z = 0;
+          bubbles.forEach((b) => { b.visible = false; });
         },
-        ballAt(offset) { football.named.ball.position.copy(BALL15).add(offset); },
         enter() {
-          resetFigure(santa);
-          santa.visible = true;
-          santa.position.set(-7, GROUND_Y, 0);
-          this.mode = 'walk';
-          this.round = -1;
-          status('Santa plays football! ⚽');
+          this.nextBloop = 0.5;
+          this.told = false;
+          bubbles.forEach((b) => { b.visible = true; });
+          watcher.start(-3.1);
+          status('A seahorse in the fish tank! 🐠');
         },
         update(dt, t) {
-          const KICK_X = BALL15.x - 0.8, d = santa.userData;
-          if (this.mode === 'walk') {
-            santa.position.x = Math.min(KICK_X, santa.position.x + 1.3 * dt);
-            poseWalk(santa, now, true, 0);
-            if (santa.position.x === KICK_X) { this.mode = 'play'; this.start = t; }
-            return;
+          watcher.update(dt);
+          // the seahorse bobs up and down and drifts a little; the seaweed sways; bubbles rise to the top
+          const horse = fishTank.named.horse;
+          horse.position.set(HORSE_PIVOT.x + Math.sin(t * 0.6) * 0.12, HORSE_PIVOT.y + 0.11 + Math.sin(t * 1.4) * 0.06, 0);
+          horse.rotation.z = Math.sin(t * 1.4 + 0.8) * 0.06;
+          fishTank.named.weed.rotation.z = Math.sin(t * 1.3) * 0.07;
+          bubbles.forEach((b, i) => {
+            const k = (t * 0.3 + i * 0.37) % 1; // how far up this bubble is on its trip from the sand to the top
+            b.position.set(BUBBLE_X[i % BUBBLE_X.length] + Math.sin(t * 3 + i) * 0.05, TANK_BOTTOM + 0.25 + k * (TANK.h - 0.45), 0.35 - (i % 3) * 0.25);
+          });
+          if (t > this.nextBloop) {
+            this.nextBloop = t + 0.7 + rand() * 0.8;
+            sfx.bloop();
           }
-          poseWalk(santa, now, false, 0);
-          // one shot every 5 s: leg back, kick, the ball flies into the net
-          const PERIOD = 5, KICK = 0.82, FLY = 0.7;
-          const c = (t - this.start) % PERIOD, round = Math.floor((t - this.start) / PERIOD);
-          if (round !== this.round) { // a fresh ball on the spot
-            this.round = round;
-            this.kicked = this.scored = false;
-            this.reset();
+          if (!this.told && t > 2.5) {
+            this.told = true;
+            sfx.hoho();
+            status(again('Hello, little seahorse! 🌊'));
           }
-          let leg = 0;
-          if (c < 0.7) leg = -0.6 * easeInOut(c / 0.7);
-          else if (c < 0.9) { const k = (c - 0.7) / 0.2; leg = lerp(-0.6, 1.1, k * k); }
-          else if (c < 1.6) leg = 1.1 * (1 - easeInOut((c - 0.9) / 0.7));
-          d.legs[0].hip.rotation.z = leg;
-          d.legs[0].knee.rotation.z = -Math.max(0, -leg) * 1.2;
-          d.arms[0].shoulder.rotation.set(0, 0, -leg * 0.5); // arms swing for balance
-          d.arms[1].shoulder.rotation.set(0, 0, leg * 0.5);
-          if (!this.kicked && c >= KICK) { this.kicked = true; sfx.tock(); sfx.swish(); }
-          if (c >= KICK) {
-            const f = Math.min(1, (c - KICK) / FLY);
-            const off = GOAL_TARGET.clone().sub(BALL15).multiplyScalar(f);
-            off.y += 0.9 * 4 * f * (1 - f);
-            if (f === 1) { // in the net: drops onto the grass
-              off.y -= (GOAL_TARGET.y - BALL15.y) * easeOutBounce(Math.min(1, (c - KICK - FLY) / 0.4));
-              if (!this.scored) {
-                this.scored = true;
-                this.goalAt = c;
-                sfx.clap();
-                sfx.hoho(0.4);
-                status(again('GOAL! ⚽🎉'));
-              }
-            }
-            this.ballAt(off);
-            football.named.ball.rotation.z = -Math.min(c - KICK, 1.2) * 12;
-          }
-          const bulge = this.scored ? clamp((c - this.goalAt) / 0.6, 0, 1) : 0;
-          football.named.net.scale.setScalar(1 + Math.sin(bulge * Math.PI) * 0.08);
-          if (c > 4.4) football.named.ball.scale.setScalar(Math.max(0.001, 1 - (c - 4.4) / 0.4)); // fades away before the next shot
         },
       },
       16: {
-        digit: buildNumber(16), model: tree, restY: GROUND_Y - TREE_BOTTOM,
-        reveal() { envTarget = ENV.snow; },
+        digit: buildNumber(16), model: garden, restY: GROUND_Y - GARDEN_BOTTOM,
         reset() {
-          treeLightMats.forEach((m) => { m.emissiveIntensity = 0; });
-          starMat.emissiveIntensity = 0;
-          tree.named.star.rotation.y = 0;
-          treeGifts.forEach((g) => { g.visible = false; g.scale.setScalar(0.001); });
+          this.placeSnail(0);
+          garden.named.snail.scale.setScalar(1);
+          garden.named.eyes.rotation.z = 0;
+          garden.named.petals.rotation.z = 0;
+          garden.named.petals.scale.setScalar(1);
+          butterfly.group.visible = false;
+        },
+        placeSnail(dx) { // dx = how far the snail has crept to the left
+          garden.named.snail.position.set(SNAIL_PIVOT.x + dx, SNAIL_PIVOT.y, SNAIL_PIVOT.z);
+          garden.named.eyes.position.set(EYES_PIVOT.x + dx, EYES_PIVOT.y, EYES_PIVOT.z);
         },
         enter() {
-          snowfall.visible = true;
-          this.step = 0;
-          this.nextJingle = 0;
-          watcher.start(-2.6);
-          status("Let's light up the Christmas tree! 🎄");
+          this.met = false;
+          butterfly.group.visible = true;
+          watcher.start(-3.0);
+          status('A snail goes to see the flower! 🐌🌸');
         },
         update(dt, t) {
-          updateSnow(dt, now);
           watcher.update(dt);
-          // one colour of lights at a time, then the star, then presents pop up underneath
-          const beats = [0.6, 1.1, 1.6, 2.1, 2.9, 3.8, 4.3, 4.8];
-          while (this.step < beats.length && t >= beats[this.step]) {
-            const s = this.step++;
-            if (s < 4) sfx.pop(s * 3);
-            else if (s === 4) { sfx.chime(); status('Twinkle twinkle, little star! ⭐'); }
-            else { treeGifts[s - 5].visible = true; sfx.pop(12 + s); }
-            if (this.step === beats.length) {
-              watcher.react = 'cheer';
-              sfx.hoho(0.3);
-              status(again('Merry Christmas! 🎄🎁'));
-              this.nextJingle = t;
-            }
-          }
-          treeLightMats.forEach((m, i) => { m.emissiveIntensity = this.step > i ? 1.2 + Math.sin(t * 5 + i * 1.7) : 0; });
-          if (this.step > 4) {
-            starMat.emissiveIntensity = 1.5 + Math.sin(t * 3) * 0.5;
-            tree.named.star.rotation.y = t * 1.5;
-          }
-          treeGifts.forEach((g) => { if (g.visible) g.scale.setScalar(Math.min(GIFT_SMALL, g.scale.x + dt * 2)); });
-          if (this.nextJingle && t >= this.nextJingle) {
-            this.nextJingle = t + 4.5;
-            sfx.jingle();
+          // the snail creeps slowly over to the flower, stretching and squashing as it goes, eyes waggling
+          const k = easeInOut(clamp((t - 0.5) / 6, 0, 1)), moving = k > 0 && k < 1;
+          this.placeSnail(-0.55 * k);
+          garden.named.snail.scale.x = 1 + (moving ? Math.sin(t * 5) * 0.03 : 0);
+          garden.named.eyes.rotation.z = Math.sin(t * 2.5) * 0.12;
+          // the flower turns gently in the breeze
+          garden.named.petals.rotation.z = Math.sin(t * 0.8) * 0.3;
+          garden.named.petals.scale.setScalar(1 + Math.sin(t * 2) * 0.04);
+          // the butterfly loops round the flower, flapping
+          const a = t * 1.3, bf = butterfly.group, flap = (Math.sin(t * 22) + 1) * 0.6;
+          bf.position.set(FLOWER.x + Math.cos(a) * 0.7, FLOWER.y + 0.25 + Math.sin(a * 2) * 0.2, 0.3 + Math.sin(a) * 0.4);
+          bf.rotation.y = -(a + Math.PI / 2); // nose along the way it flies
+          butterfly.wings.forEach((w, i) => { w.rotation.x = (i ? 1 : -1) * flap; });
+          if (!this.met && k === 1) {
+            this.met = true;
+            sfx.chime();
+            sfx.hoho(0.4);
+            watcher.react = 'clap';
+            status(again('Hello, flower! 🐌🌸'));
           }
         },
       },
       17: {
-        digit: buildNumber(17), model: present, restY: GROUND_Y - PRESENT_BOTTOM,
+        digit: buildNumber(17), model: lamps, restY: GROUND_Y - LAMPS_BOTTOM,
         reset() {
-          present.named.lid.position.set(0, LID_Y, 0);
-          present.named.lid.rotation.set(0, 0, 0);
-          jack.group.visible = false;
-          jack.setSpring(0);
+          this.light(0, 0);
+          this.light(1, 0);
+          fireflies.forEach((f) => { f.visible = false; });
+        },
+        light(i, v) { // v = 0 off .. 1 fully on
+          [lanternMat, globeMat][i].emissiveIntensity = v * 1.6;
+          lampLights[i].intensity = v * 6;
         },
         enter() {
-          this.popped = this.landed = false;
-          this.nextRattle = 0.3;
-          watcher.start(-2.5, 0, 'still'); // watches quietly until it pops
-          status('A big present! What is inside? 🎁');
+          envTarget = ENV.dusk; // evening falls...
+          this.on = [-1, -1]; // when each lamp was switched on
+          this.allOn = false;
+          watcher.start(-2.9);
+          status('It is getting dark... 🌆');
         },
         update(dt, t) {
-          const POP = 2.2;
           watcher.update(dt);
-          if (t < POP) { // it shakes harder and harder...
-            const s = (t / POP) ** 2;
-            stage.rotation.z = Math.sin(t * 40) * 0.05 * s;
-            if (t > this.nextRattle) { this.nextRattle = t + 0.35 - s * 0.2; sfx.tap(); }
-            return;
-          }
-          stage.rotation.z = 0;
-          const tp = t - POP;
-          if (!this.popped) { // ...and pops!
-            this.popped = true;
-            jack.group.visible = true;
-            sfx.boing();
+          // ...and the lamps come on one after the other, flickering for a moment as they warm up
+          [1.8, 3.0].forEach((at, i) => {
+            if (t < at) return;
+            if (this.on[i] < 0) { this.on[i] = t; sfx.tap(); }
+            const since = t - this.on[i];
+            this.light(i, since < 0.5 ? (rand() < 0.5 ? 0.2 : 1) : 1);
+          });
+          if (!this.allOn && t >= 3.6) {
+            this.allOn = true;
+            fireflies.forEach((f) => { f.visible = true; });
+            watcher.react = 'clap';
             sfx.chime();
-            sfx.clap();
-            sfx.hoho(0.6);
-            watcher.react = 'cheer';
-            stage.updateMatrixWorld(true);
-            confetti.burst(stage.localToWorld(new THREE.Vector3(0, LID_Y, 0)));
-            status(again('Surprise! A teddy bear! 🧸🎉'));
+            sfx.hoho(0.4);
+            status(again('Lights on! 💡💡'));
           }
-          // the lid flips off and lands on the grass beside the box
-          const f = Math.min(1, tp / 1.0);
-          present.named.lid.position.set(LID_FLY_X * f, LID_Y + LID_DROP * f + 2.5 * 4 * f * (1 - f), 0);
-          present.named.lid.rotation.z = -f * Math.PI * 2;
-          if (f === 1 && !this.landed) { this.landed = true; sfx.thud(); }
-          // the teddy springs up, wobbles, then sways happily
-          jack.setSpring(1 - Math.exp(-3 * tp) * Math.cos(10 * tp));
-          jack.head.rotation.z = Math.sin(t * 2.2) * 0.15;
+          // fireflies drift in slow loops round the two lamps
+          fireflies.forEach((f, i) => {
+            const cx = i % 2 ? ARM_END_X : POST1_X, cy = i % 2 ? LANTERN_Y - 0.2 : GLOBE_Y - 0.2, a = t * (0.5 + (i % 4) * 0.15) + i * 1.9;
+            f.position.set(cx + Math.cos(a) * (0.5 + (i % 3) * 0.2), cy + Math.sin(a * 1.7) * 0.35 - (i % 3) * 0.3, Math.sin(a) * 0.5);
+            f.scale.setScalar(0.6 + 0.4 * Math.abs(Math.sin(t * 3 + i))); // they blink
+          });
         },
       },
       18: {
-        digit: buildNumber(18), model: train, restY: GROUND_Y + RAIL_TOP - TRAIN_BOTTOM,
-        reveal() { track.visible = true; },
-        reset() { track.visible = false; },
+        digit: buildNumber(18), model: broomSnowman, restY: GROUND_Y - SNOWMAN_BOTTOM,
+        reveal() { envTarget = ENV.snow; }, // winter arrives as he forms
+        reset() {
+          broomSnowman.named.broom.rotation.z = 0;
+          broomSnowman.named.armR.rotation.z = 0;
+        },
         enter() {
-          this.x = 0;
-          this.speed = 0;
-          this.dist = 0;
-          this.nextChuff = 0;
-          this.nextToot = 0.8;
+          snowfall.visible = true;
+          this.wind = loops.wind();
+          this.wind.set(0.05, 2);
+          this.nextJingle = 3;
+          this.lastSide = 0;
           this.told = false;
-          status('All aboard! 🚂');
+          watcher.start(-3.0);
+          status('A snowman with a broom! ⛄🧹');
         },
         update(dt, t) {
-          if (t > this.nextToot) {
-            this.nextToot = t + 7;
-            sfx.toot();
-            if (!this.told) { this.told = true; status(again('Choo choo! 🚂')); }
+          updateSnow(dt, now);
+          watcher.update(dt);
+          // he sweeps the snow from side to side with his broom, and waves with his other arm
+          const sweep = Math.sin(t * 4);
+          broomSnowman.named.broom.rotation.z = sweep * 0.2;
+          broomSnowman.named.armR.rotation.z = 0.15 + Math.sin(t * 7) * 0.4;
+          const side = Math.sign(sweep);
+          if (side !== this.lastSide) { this.lastSide = side; sfx.sweep(); } // a swish each time it brushes through the middle
+          if (!this.told && t > 2.5) {
+            this.told = true;
+            sfx.hoho();
+            status(again('Sweep, sweep! ⛄🧹'));
           }
-          waveFrom(trainSanta, now);
-          const go = t > 1.8; // pulls away after the whistle
-          this.speed = go ? Math.min(1.4, this.speed + dt * 0.5) : 0;
-          this.x += this.speed * dt;
-          this.dist += this.speed * dt;
-          if (this.x > 9) this.x = -9; // off one side, back in from the other
-          stage.position.x = this.x;
-          turnWheels(this.dist);
-          // a puff of steam at every chuff, quicker as it speeds up
-          if (t > this.nextChuff) {
-            this.nextChuff = t + (go ? Math.max(0.2, 0.6 - this.speed * 0.3) : 0.8);
-            if (go) sfx.chuff();
-            stage.updateMatrixWorld(true);
-            const top = stage.localToWorld(CHIMNEY_TOP.clone());
-            emitSmoke(top.x, top.y, go ? 2 : 1, true);
+          if (t > this.nextJingle) {
+            this.nextJingle = t + 4.5;
+            sfx.jingle();
           }
         },
       },
@@ -3783,59 +3565,70 @@
         lookY: () => clamp((stage.position.y + 0.5) * 0.4, -0.4, 1.2),
       },
       20: {
-        digit: buildNumber(20), model: cake, restY: GROUND_Y - CAKE_BOTTOM,
+        digit: buildNumber(20), model: duckEgg, restY: GROUND_Y - POND_BOTTOM,
         reset() {
-          cakeFlames.forEach((f) => { f.visible = false; });
-          cakeLight.intensity = 0;
+          this.rockEgg(0);
+          duckEgg.named.duck.rotation.set(0, 0, 0);
+          duckling.visible = false;
+          duckling.scale.setScalar(1);
+        },
+        rockEgg(a) { // the whole egg tips by angle a on its bottom; the top half goes along with it
+          const bottom = duckEgg.named.eggBottom, top = duckEgg.named.eggTop;
+          bottom.rotation.z = a;
+          top.position.copy(EGG_TOP_PIVOT).sub(bottom.position).applyAxisAngle(new THREE.Vector3(0, 0, 1), a).add(bottom.position);
+          top.rotation.set(0, 0, a);
         },
         enter() {
-          envTarget = ENV.dusk;
-          this.lit = 0;
-          watcher.start(-2.9);
-          this.next('light');
-          status('A birthday cake! Light the candles 🎂');
-        },
-        next(mode) {
-          this.mode = mode;
-          this.modeT = 0;
+          this.hatched = this.landed = this.quacked = false;
+          this.nextTap = 0.4;
+          this.nextQuack = 0;
+          watcher.start(-3.0, 0, 'still'); // watches quietly until it hatches
+          status('The egg is wiggling... 🥚');
         },
         update(dt, t) {
-          this.modeT += dt;
-          watcher.react = { light: 'wave', sing: 'clap', blow: 'still', party: 'cheer' }[this.mode];
           watcher.update(dt);
-          cakeFlames.forEach((f, i) => { if (f.visible) flicker(f, t, i * 2); });
-          cakeLight.intensity = cakeFlames.filter((f) => f.visible).length * (1.5 + rand() * 0.4);
-          if (this.mode === 'light') { // one candle after another
-            while (this.lit < cakeFlames.length && this.modeT > 0.8 + this.lit * 0.35) {
-              cakeFlames[this.lit++].visible = true;
-              sfx.match();
-            }
-            if (this.lit === cakeFlames.length && this.modeT > 0.8 + this.lit * 0.35 + 0.5) {
-              this.next('sing');
-              loops.birthday().set(1, 0.05);
-              status('Happy Birthday to you! 🎶');
-            }
-          } else if (this.mode === 'sing') {
-            if (this.modeT > BIRTHDAY_LEN + 0.3) {
-              this.next('blow');
-              sfx.blow();
-            }
-          } else if (this.mode === 'blow') { // puff! the candles go out one by one
-            cakeFlames.forEach((f, i) => {
-              if (f.visible && this.modeT > 0.2 + i * 0.08) {
-                f.visible = false;
-                const p = f.getWorldPosition(new THREE.Vector3());
-                emitSmoke(p.x, p.y, 1, true);
-              }
-            });
-            if (this.modeT > 1.0) {
-              this.next('party');
-              stage.updateMatrixWorld(true);
-              confetti.burst(stage.localToWorld(new THREE.Vector3(0, CAKE_TOP + 0.6, 0)));
-              sfx.chime();
-              sfx.clap();
-              sfx.hoho(0.4);
-              status(again(`Happy Birthday, ${KID_NAME}! 🎂🎉`));
+          const HATCH = 3.2;
+          if (t < HATCH) { // it rocks harder and harder, tapping from inside...
+            const s = (t / HATCH) ** 2;
+            this.rockEgg(Math.sin(t * 25) * 0.14 * s);
+            if (t > this.nextTap) { this.nextTap = t + 0.45 - s * 0.3; sfx.tap(); }
+            return;
+          }
+          const tp = t - HATCH;
+          if (!this.hatched) { // ...and cracks open!
+            this.hatched = true;
+            this.rockEgg(0);
+            duckling.visible = true;
+            sfx.pop(10);
+            sfx.chime();
+            stage.updateMatrixWorld(true);
+            confetti.burst(stage.localToWorld(EGG_TOP_PIVOT.clone()));
+            status('Crack! 🐣');
+          }
+          // the top of the shell flips off and lands upside down on the grass beside the nest
+          const f = Math.min(1, tp / 0.9), top = duckEgg.named.eggTop;
+          top.position.set(EGG_TOP_PIVOT.x + 0.9 * f, lerp(EGG_TOP_PIVOT.y, POND_BOTTOM + 0.2, f) + 1.6 * 4 * f * (1 - f), 0);
+          top.rotation.set(0, 0, -Math.PI * f);
+          if (f === 1 && !this.landed) { this.landed = true; sfx.tap(); }
+          // the duckling pops up out of the bottom half and hops about in it
+          const hop = tp > 1.2 ? Math.abs(Math.sin(t * 6)) * 0.08 : 0;
+          duckling.scale.setScalar(Math.max(0.001, easeOutBack(Math.min(1, tp / 0.5))));
+          duckling.position.set(EGG.x, EGG.y - 0.05 + hop, 0.05);
+          // mother duck turns round to see her baby, then bobs happily
+          const duck = duckEgg.named.duck;
+          duck.rotation.y = Math.PI * easeInOut(clamp((tp - 0.6) / 0.8, 0, 1));
+          duck.rotation.z = tp > 1.4 ? Math.sin(t * 3) * 0.04 : 0;
+          if (tp > 1.5 && t > this.nextQuack) { // "quack quack!" "peep peep!"
+            this.nextQuack = t + 4;
+            sfx.quack();
+            sfx.quack(0.3);
+            sfx.peep(0.7);
+            sfx.peep(0.85);
+            if (!this.quacked) {
+              this.quacked = true;
+              sfx.hoho(1.1);
+              watcher.react = 'cheer';
+              status(again('Quack quack! A baby duckling! 🐣'));
             }
           }
         },
@@ -3965,9 +3758,9 @@
     const LOOKS_LIKE = {
       1: 'a rocket', 2: 'a slide with a long pipe', 3: 'a twisty slide', 4: 'a golf flag', 5: 'a big crane',
       6: 'a whistle', 7: 'a walking stick', 8: 'a snowman', 9: 'a lollipop',
-      10: 'a cricket bat and a ball', 11: 'two candles', 12: 'a clock', 13: 'a kite', 14: 'a sailing boat',
-      15: 'a football goal', 16: 'a Christmas tree', 17: 'a gift box', 18: 'a toy train', 19: 'a hot air balloon',
-      20: 'a birthday cake',
+      10: 'a cricket bat and a ball', 11: 'two candles', 12: 'a clock', 13: 'a bow and arrow', 14: 'a sailing boat',
+      15: 'a seahorse and some seaweed', 16: 'a snail and a flower', 17: 'two street lamps', 18: 'a snowman with a broom',
+      19: 'a hot air balloon', 20: 'a duck and an egg',
     };
     let voice = null;
     function pickVoice() {
