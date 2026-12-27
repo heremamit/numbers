@@ -19,13 +19,41 @@
       display: flex; flex-wrap: wrap; justify-content: center; gap: min(8px, 1.2vw); z-index: 2;
       width: min(560px, 96vw); /* ten buttons a row: 1–10, then 11–20 */
     }
-    #picker button, #mute {
+    #picker button, #mute, #homeBtn {
       width: 48px; height: 48px; border-radius: 50%; border: 2px solid #4fd1ff; cursor: pointer;
       background: #141b2e; color: #fff; font: 700 22px system-ui, sans-serif; padding: 0;
     }
     #picker button { width: min(48px, 8.4vw); height: min(48px, 8.4vw); font-size: min(20px, 3.8vw); }
-    #picker button:hover, #mute:hover { background: #1e2a48; }
-    #picker button.active { background: #ffd23f; border-color: #ffd23f; color: #0b0f1a; }
+    #shapes {
+      position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+      display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; z-index: 2; width: min(640px, 96vw);
+    }
+    #shapes button {
+      height: 56px; padding: 0 18px 0 12px; border-radius: 999px; border: 2px solid #4fd1ff; cursor: pointer;
+      background: #141b2e; color: #fff; font: 700 min(20px, 4vw) system-ui, sans-serif;
+      display: flex; align-items: center; gap: 8px;
+    }
+    #shapes svg { width: 30px; height: 30px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linejoin: round; }
+    #picker button:hover, #shapes button:hover, #mute:hover, #homeBtn:hover { background: #1e2a48; }
+    #picker button.active, #shapes button.active { background: #ffd23f; border-color: #ffd23f; color: #0b0f1a; }
+    #homeBtn { position: fixed; top: 16px; left: 16px; z-index: 2; font-size: 20px; }
+    /* body class = the screen shown: home | numbers | shapes */
+    body:not(.numbers) #picker, body:not(.shapes) #shapes, body.home #status, body.home #homeBtn { display: none; }
+    #home {
+      position: fixed; inset: 0; z-index: 5; display: none; flex-direction: column; align-items: center; justify-content: center;
+      gap: 28px; background: rgba(207, 232, 250, 0.55); backdrop-filter: blur(3px);
+    }
+    body.home #home { display: flex; }
+    #home h1 { margin: 0; padding: 0 16px; font: 800 min(52px, 8.5vw) system-ui, sans-serif; color: #0b0f1a; text-align: center; }
+    #home .games { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px; }
+    #home .games button {
+      width: min(240px, 40vw); aspect-ratio: 1; border-radius: 28px; border: 4px solid #4fd1ff; cursor: pointer;
+      background: #141b2e; color: #fff; font: 800 min(30px, 5.5vw) system-ui, sans-serif; padding: 0;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3); transition: transform 0.15s;
+    }
+    #home .games button span { font-size: min(84px, 15vw); line-height: 1; }
+    #home .games button:hover { background: #1e2a48; transform: scale(1.04); }
     #mic {
       position: fixed; bottom: 140px; left: 50%; transform: translateX(-50%); z-index: 2; display: none;
       width: 84px; height: 84px; border-radius: 50%; border: 4px solid #fff; cursor: pointer;
@@ -58,9 +86,10 @@
     #photo div { font: 600 16px system-ui, sans-serif; color: #333; text-align: center; padding: 8px 0 10px; }
   </style>
 </head>
-<body>
+<body class="home">
   <canvas id="draw"></canvas>
   <div id="status">Pick a number below 👇</div>
+  <button id="homeBtn" title="Home">🏠</button>
   <button id="mute" title="Sound on/off">🔊</button>
   <button id="mic" title="Tap and say the number">🎤</button>
   <div id="micnote"></div>
@@ -71,6 +100,19 @@
     <button data-digit="6">6</button><button data-digit="7">7</button><button data-digit="8">8</button><button data-digit="9">9</button><button data-digit="10">10</button>
     <button data-digit="11">11</button><button data-digit="12">12</button><button data-digit="13">13</button><button data-digit="14">14</button><button data-digit="15">15</button>
     <button data-digit="16">16</button><button data-digit="17">17</button><button data-digit="18">18</button><button data-digit="19">19</button><button data-digit="20">20</button>
+  </div>
+  <div id="shapes">
+    <button data-shape="rectangle"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="20" height="12" /></svg>Rectangle</button>
+    <button data-shape="triangle"><svg viewBox="0 0 24 24"><polygon points="12,3 22,20 2,20" /></svg>Triangle</button>
+    <button data-shape="pentagon"><svg viewBox="0 0 24 24"><polygon points="12,2.5 21.5,9.4 17.9,20.6 6.1,20.6 2.5,9.4" /></svg>Pentagon</button>
+    <button data-shape="hexagon"><svg viewBox="0 0 24 24"><polygon points="12,2 20.7,7 20.7,17 12,22 3.3,17 3.3,7" /></svg>Hexagon</button>
+  </div>
+  <div id="home">
+    <h1>What shall we draw? ✏️</h1>
+    <div class="games">
+      <button data-mode="numbers"><span>🔢</span>Numbers</button>
+      <button data-mode="shapes"><span>🔷</span>Shapes</button>
+    </div>
   </div>
 
   <script type="importmap">
@@ -3641,12 +3683,40 @@
       stage.add(s.digit.group, s.model.group);
     }
 
+    // ---------- shapes game: closed outlines, one straight stroke per side so every corner gets a dot ----------
+    // Built like the digits (same glossy gradient tubes, rounded corners) and about the same size.
+    const SHAPE_R = 0.24;
+    const V = (x, y) => new THREE.Vector3(x, y, 0);
+    const outline = (corners) => corners.map((c, i) => new THREE.LineCurve3(c, corners[(i + 1) % corners.length]));
+    // regular polygon: first corner at the top, then round to the left (the way kids usually draw it)
+    const regular = (n, r, cy = 0) => Array.from({ length: n }, (_, i) => {
+      const a = Math.PI / 2 + (i / n) * Math.PI * 2;
+      return V(Math.cos(a) * r, cy + Math.sin(a) * r);
+    });
+    const SIDE_WORDS = { 3: 'three', 4: 'four', 5: 'five', 6: 'six' };
+    const POLYGONS = {
+      rectangle: { sides: 4, looks: 'a door', corners: [V(-1.45, 0.95), V(-1.45, -0.95), V(1.45, -0.95), V(1.45, 0.95)] },
+      triangle: { sides: 3, looks: 'a slice of pizza', corners: [V(0, 1.45), V(-1.5, -1.15), V(1.5, -1.15)] },
+      pentagon: { sides: 5, looks: 'a little house', corners: regular(5, 1.5, -0.1) },
+      hexagon: { sides: 6, looks: 'a honeycomb', corners: regular(6, 1.45) },
+    };
+    for (const [name, s] of Object.entries(POLYGONS)) {
+      s.name = name;
+      s.strokes = outline(s.corners);
+      s.solid = buildDigit(s.strokes, SHAPE_R).group;
+      stage.add(s.solid);
+    }
+
     function clearStage() {
       stopLoops();
       for (const s of Object.values(SHAPES)) {
         s.digit.group.visible = false;
         s.model.group.visible = false;
         s.reset?.();
+      }
+      for (const s of Object.values(POLYGONS)) {
+        s.solid.visible = false;
+        s.solid.scale.setScalar(1);
       }
       for (const o of [particles, kidGroup, soundGroup, santa, snowfall, golfBall, golf.pivot, confetti.points]) o.visible = false;
       resetFigure(santa);
@@ -3672,6 +3742,23 @@
       ask(`${KID_NAME}, which number is this?`);
     }
 
+    // a finished shape pops in at the centre like a number does, then gets named and cheered
+    const SHAPE_HOP = 1.4; // seconds after the pop-in: happy hop + confetti
+    let shownShape = null; // { shape, cheered } while phase === 'shape'
+    function startShape(shape) {
+      clearStage();
+      current = null;
+      shownShape = { shape, cheered: false };
+      shape.solid.visible = true;
+      shape.solid.scale.setScalar(0.6);
+      phase = 'shape';
+      phaseTime = 0;
+      sfx.chime();
+      sfx.clap();
+      status(`Yes! A ${shape.name}! 🎉`);
+      say(`Well done, ${KID_NAME}! This is a ${shape.name}. It has ${SIDE_WORDS[shape.sides]} sides!`);
+    }
+
     // ---------- connect-the-dots: dots are laid along each number's strokes (DIGIT_STROKES), projected to the screen ----------
     const DOT_SPACING = 0.45; // model units between dots
     const HIT_RADIUS = 34;    // px: how close the pen must pass to collect a dot
@@ -3685,7 +3772,9 @@
     }
     sizeDrawCanvas();
 
-    let activeDigit = null;
+    let activeDigit = null;   // the number being drawn (numbers game)
+    let activeShape = null;   // the POLYGONS entry being drawn (shapes game)
+    let activeStrokes = null; // the strokes of whichever is being drawn: dots are laid along them
     let dots = [];    // { x, y, hit }
     let strokes = [];
     let stroke = null;
@@ -3697,11 +3786,11 @@
 
     function layoutDots() {
       camera.updateMatrixWorld();
-      const all = DIGIT_STROKES[activeDigit].flatMap((curve) => {
+      const all = activeStrokes.flatMap((curve) => {
         const count = Math.max(2, Math.round(curve.getLength() / DOT_SPACING));
         return curve.getSpacedPoints(count).map((p) => ({ ...toScreen(p), hit: false }));
       });
-      // closed loops (8) end where they start: drop dots sitting on an earlier one
+      // closed loops (8, the shapes) end where they start: drop dots sitting on an earlier one
       dots = all.filter((d, i) => !all.slice(0, i).some((o) => Math.hypot(o.x - d.x, o.y - d.y) < 14));
     }
 
@@ -4010,18 +4099,26 @@
       say(`No, that is wrong. This is not ${n}. ${tell ? `This is ${digit}. ` : ''}Draw it again!`);
     }
 
-    // lay out the dots of a number, ready to be joined
-    function showDots(digit) {
+    // highlight the picked number / shape on its bar
+    function markPicked() {
+      document.querySelectorAll('#picker button').forEach((b) => b.classList.toggle('active', +b.dataset.digit === activeDigit));
+      document.querySelectorAll('#shapes button').forEach((b) => b.classList.toggle('active', b.dataset.shape === activeShape?.name));
+    }
+
+    // lay out the dots of a number (or, with shape, of a shape), ready to be joined
+    function showDots(digit, shape = null) {
       clearStage();
       current = null;
       phase = 'idle';
       homeCamera(); // dots are projected through the camera, so it must be back at its home view
       activeDigit = digit;
+      activeShape = shape;
+      activeStrokes = shape ? shape.strokes : DIGIT_STROKES[digit];
       strokes = [];
       stroke = null;
       layoutDots();
       renderDrawing();
-      document.querySelectorAll('#picker button').forEach((b) => b.classList.toggle('active', +b.dataset.digit === digit));
+      markPicked();
     }
 
     function selectDigit(digit) {
@@ -4033,9 +4130,18 @@
       status(`Join all the dots to make a ${digit}! ✏️`);
     }
 
+    function selectShape(shape) {
+      if (busy()) return;
+      flagWrong(false);
+      showDots(null, shape);
+      sfx.click();
+      say(`${KID_NAME}, you are drawing a ${shape.name}. It looks like ${shape.looks}!`);
+      status(`Join all the dots to make a ${shape.name}! ✏️`);
+    }
+
     let pen = null; // last pointer position of the current stroke
     drawCanvas.addEventListener('pointerdown', (e) => {
-      if (!activeDigit || busy()) return;
+      if (!activeStrokes || busy()) return;
       pen = { x: e.clientX, y: e.clientY };
       const touched = touchDots(pen);
       if (!touched.length) return; // not on a dot: nothing starts, nothing is drawn
@@ -4064,16 +4170,18 @@
       renderDrawing();
     });
 
+    let finishTimer = 0;
     function finishDots() {
-      const digit = activeDigit;
-      activeDigit = null;
+      const digit = activeDigit, shape = activeShape;
+      activeDigit = activeShape = activeStrokes = null;
       stroke = null;
-      document.querySelectorAll('#picker button').forEach((b) => b.classList.remove('active'));
-      setTimeout(() => {
+      markPicked();
+      finishTimer = setTimeout(() => {
         ctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
         dots = [];
         strokes = [];
-        start(digit);
+        if (shape) startShape(shape);
+        else start(digit);
       }, 350);
     }
 
@@ -4084,13 +4192,49 @@
         else selectDigit(digit);
       });
     });
+    document.querySelectorAll('#shapes button').forEach((b) => {
+      b.addEventListener('click', () => selectShape(POLYGONS[b.dataset.shape]));
+    });
+
+    // ---------- home page: pick the numbers game or the shapes game; 🏠 comes back here ----------
+    const setScreen = (name) => { document.body.className = name; }; // home | numbers | shapes
+    function openGame(name) {
+      setScreen(name);
+      sfx.click(); // the first tap also wakes up the sound
+      const numbers = name === 'numbers';
+      status(numbers ? 'Pick a number below 👇' : 'Pick a shape below 👇');
+      say(numbers ? `Let's draw numbers, ${KID_NAME}! Pick a number.` : `Let's draw shapes, ${KID_NAME}! Pick a shape.`);
+    }
+    function goHome() {
+      // stop whatever was going on: speech, the mic, a pending start, the object on stage
+      clearTimeout(finishTimer);
+      sayId++;
+      window.speechSynthesis?.cancel();
+      stopListening();
+      quiz.talking = false;
+      flagWrong(false);
+      clearStage();
+      current = shownShape = null;
+      phase = 'idle';
+      homeCamera();
+      activeDigit = activeShape = activeStrokes = null;
+      dots = [];
+      strokes = [];
+      stroke = null;
+      renderDrawing();
+      markPicked();
+      sfx.click();
+      setScreen('home');
+    }
+    document.querySelectorAll('#home [data-mode]').forEach((b) => b.addEventListener('click', () => openGame(b.dataset.mode)));
+    document.getElementById('homeBtn').addEventListener('click', goHome);
 
     window.addEventListener('resize', () => {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
       sizeDrawCanvas();
-      if (activeDigit) { layoutDots(); renderDrawing(); }
+      if (activeStrokes) { layoutDots(); renderDrawing(); }
     });
 
     // ---------- loop ----------
@@ -4178,6 +4322,20 @@
         }
       } else if (phase === 'done') {
         current.update(dt, phaseTime);
+      } else if (phase === 'shape') {
+        // a drawn shape pops in at the centre and breathes, just like a finished number,
+        // then does a happy hop with a burst of confetti
+        const pop = lerp(0.6, 1, easeOutBack(Math.min(1, phaseTime / 0.35)));
+        const h = (phaseTime - SHAPE_HOP) / 0.4;
+        const hop = h > 0 && h < 1 ? Math.sin(Math.PI * h) * 0.12 : 0;
+        shownShape.shape.solid.scale.setScalar(pop * (1 + Math.sin(phaseTime * 3) * 0.03) + hop);
+        if (!shownShape.cheered && phaseTime > SHAPE_HOP) {
+          shownShape.cheered = true;
+          const { name, sides } = shownShape.shape;
+          confetti.burst(new THREE.Vector3(0, 0.3, 0));
+          sfx.pop(sides);
+          status(`A ${name} has ${sides} sides! Pick another shape!`);
+        }
       }
 
       syncMic();
