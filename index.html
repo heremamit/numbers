@@ -87,6 +87,7 @@
     import { MeshSurfaceSampler } from 'three/addons/math/MeshSurfaceSampler.js';
     import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
     import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+    import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
     const COUNT = 12000;      // particles used for the digit -> object morph
     const GROUND_Y = -1.95;
@@ -1693,23 +1694,112 @@
       mesh.castShadow = mesh.receiveShadow = true;
       return mesh;
     }
-    // a flat triangle from three [x, y, z] corners (sails, kite panels)
-    function triangle(a, b, c) {
-      const geo = new THREE.BufferGeometry().setFromPoints([a, b, c].map((p) => new THREE.Vector3(...p)));
+    // a triangle of cloth from three [x, y, z] corners, bellying out by `bulge` along z in the middle (sails, kite panels)
+    function clothTriangle(a, b, c, bulge = 0, n = 10) {
+      const [A, B, Cc] = [a, b, c].map((p) => new THREE.Vector3(...p));
+      const pos = [], uv = [], index = [], rows = [];
+      for (let i = 0; i <= n; i++) {
+        rows.push(pos.length / 3);
+        for (let j = 0; j <= n - i; j++) {
+          const u = i / n, v = j / n, w = 1 - u - v;
+          const p = new THREE.Vector3().addScaledVector(A, w).addScaledVector(B, u).addScaledVector(Cc, v);
+          pos.push(p.x, p.y, p.z + bulge * 27 * u * v * w);
+          uv.push(p.x, p.y);
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n - i; j++) {
+          const p0 = rows[i] + j, p1 = rows[i + 1] + j;
+          index.push(p0, p1, p0 + 1);
+          if (j < n - i - 1) index.push(p0 + 1, p1, p1 + 1);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      geo.setIndex(index);
       geo.computeVertexNormals();
       return geo;
     }
     const ZERO = new THREE.Vector3();
     const UP = new THREE.Vector3(0, 1, 0);
 
-    // candle / burner flame: a glowing teardrop round a bright core (hidden until lit); flicker() makes it dance
+    // surfaces for the 10–20 toys
+    const ENAMEL = { metalness: 0.2, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.12 }; // glossy paint on metal
+    // wood: grain streaks (along the piece, or across it) tinted by the wood's colour
+    function woodMat(hex, ru = 2, rv = 1, across = false) {
+      const tex = canvasTexture(128, (g, s) => {
+        g.fillStyle = '#ffffff';
+        g.fillRect(0, 0, s, s);
+        for (let i = 0; i < 70; i++) {
+          const v = 165 + Math.floor(rand() * 80), at = rand() * s, w = 1 + rand() * 3;
+          g.fillStyle = `rgba(${v},${v - 14},${v - 34},0.55)`;
+          if (across) g.fillRect(0, at, s, w);
+          else g.fillRect(at, 0, w, s);
+        }
+      });
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(ru, rv);
+      return new THREE.MeshPhysicalMaterial({ color: hex, map: tex, roughness: 0.55, clearcoat: 0.35, clearcoatRoughness: 0.4 });
+    }
+    // woven cloth (sails, kite, balloon): a fine grid of threads, felt as a bump
+    const weaveTex = canvasTexture(64, (g, s) => {
+      g.fillStyle = '#808080';
+      g.fillRect(0, 0, s, s);
+      g.strokeStyle = '#c8c8c8';
+      g.lineWidth = 2;
+      for (let i = 0; i <= s; i += 8) {
+        g.beginPath();
+        g.moveTo(i, 0);
+        g.lineTo(i, s);
+        g.moveTo(0, i);
+        g.lineTo(s, i);
+        g.stroke();
+      }
+    });
+    weaveTex.wrapS = weaveTex.wrapT = THREE.RepeatWrapping;
+    weaveTex.repeat.set(6, 6);
+    const CLOTH = { side: THREE.DoubleSide, roughness: 0.65, bumpMap: weaveTex, bumpScale: 0.6 };
+    // diagonal stripes that wind round a cylinder as a spiral (rubber grip, birthday candles)
+    function spiralTexture(base, stripe, turns = 3) {
+      const tex = canvasTexture(64, (g, s) => {
+        g.fillStyle = base;
+        g.fillRect(0, 0, s, s);
+        g.strokeStyle = stripe;
+        g.lineWidth = s * 0.18;
+        for (let x = -s; x <= s; x += s / 2) { // spaced so that the pattern tiles in both directions
+          g.beginPath();
+          g.moveTo(x, s);
+          g.lineTo(x + s, 0);
+          g.stroke();
+        }
+      });
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      tex.repeat.set(1, turns);
+      return tex;
+    }
+
+    // candle / burner flame (hidden until lit): a teardrop drawn out to a point, orange round a yellow body
+    // with a blue base at the wick, inside a soft halo; flicker() makes it dance
     function makeFlame(size = 1) {
       const f = new THREE.Group();
+      const drop = (r, h) => new THREE.LatheGeometry(
+        [[0, 0], [0.55, 0.06], [0.95, 0.2], [1, 0.32], [0.8, 0.52], [0.42, 0.76], [0.12, 0.93], [0, 1]].map(([x, y]) => new THREE.Vector2(x * r, y * h)), 16);
+      const layer = (geo, color, opacity, order) => {
+        const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+        mesh.renderOrder = order;
+        return mesh;
+      };
+      const halo = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: dotTex, color: 0xffb347, transparent: true, opacity: 0.35, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+      }));
+      halo.scale.setScalar(0.7);
+      halo.position.y = 0.16;
       f.add(
-        new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 12).scale(1, 2.2, 1).translate(0, 0.13, 0),
-          new THREE.MeshBasicMaterial({ color: 0xffa21f, transparent: true, opacity: 0.85, toneMapped: false })),
-        new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 8).scale(1, 2, 1).translate(0, 0.09, 0),
-          new THREE.MeshBasicMaterial({ color: 0xfff4c2, toneMapped: false })),
+        halo,
+        layer(drop(0.075, 0.34), 0xff8a1f, 0.7, 1),
+        layer(drop(0.05, 0.25).translate(0, 0.012, 0), 0xffe27a, 0.95, 2),
+        layer(drop(0.03, 0.09).translate(0, 0.008, 0), 0x4f8dff, 0.9, 3),
       );
       f.scale.setScalar(size);
       f.userData.size = size;
@@ -1813,79 +1903,94 @@
       },
     };
 
-    // ---------- 10 → cricket bat and ball: "1" = the bat standing on its toe, "0" = the ball ----------
-    const BAT_X = -0.95, BAT_BOTTOM = -1.45;
-    const BALL10 = new THREE.Vector3(0.95, -0.9, 0), BALL10_R = 0.55;
-    const cricketBallTex = canvasTexture(256, (g, s) => {
-      g.fillStyle = '#b3121a';
-      g.fillRect(0, 0, s, s);
-      g.strokeStyle = '#f4efe2';
-      g.lineWidth = 5;
-      for (const y of [s * 0.46, s * 0.54]) { // the seam runs round the equator
-        g.beginPath();
-        g.moveTo(0, y);
-        g.lineTo(s, y);
-        g.stroke();
-      }
-      g.lineWidth = 2;
-      for (let x = 0; x < s; x += 8) { // stitches
-        for (const y of [s * 0.43, s * 0.57]) {
-          g.beginPath();
-          g.moveTo(x, y - 4);
-          g.lineTo(x + 4, y + 4);
-          g.stroke();
-        }
-      }
-    });
+    // ---------- 10 → cricket: "1" = the bat standing on its toe, "0" = the stumps; the ball waits on the pitch ----------
+    const BAT_X = -0.95, BAT_BOTTOM = -1.45, BLADE_H = 1.8;
+    const BALL10_R = 0.2, BALL10 = new THREE.Vector3(BAT_X + 0.75, BAT_BOTTOM + BALL10_R + 0.02, 0);
+    const STUMPS_X = 0.95, STUMPS_Z = -0.45, STUMP_H = 2.3; // behind the bat's swing
+    // the blade's cross-section: a flat face towards the camera, a spine down the back
+    const bladeShape = new THREE.Shape();
+    bladeShape.moveTo(-0.24, -0.05);
+    bladeShape.lineTo(0.24, -0.05);
+    bladeShape.lineTo(0.25, 0.01);
+    bladeShape.lineTo(0, 0.12);
+    bladeShape.lineTo(-0.25, 0.01);
+    bladeShape.closePath();
+    const willow = woodMat(0xead4a4, 3, 1), ash = woodMat(0xf0dfb4, 6, 1);
+    const gripTex = spiralTexture('#ffffff', '#8f96ab', 9);
+    const seamGeos = [-0.035, 0, 0.035].map((dy) => // three rows of stitching round the ball
+      new THREE.TorusGeometry(Math.sqrt(BALL10_R * BALL10_R - dy * dy) + 0.003, 0.007, 6, 48)
+        .rotateX(Math.PI / 2).translate(0, dy, 0).rotateZ(0.5).translate(BALL10.x, BALL10.y, BALL10.z));
     const cricket = buildModel([
-      { share: 0.38, color: C(0xe9cf98), m: WOOD, name: 'bat', geo: new THREE.BoxGeometry(0.5, 1.85, 0.16).translate(BAT_X, BAT_BOTTOM + 0.925, 0) }, // blade
-      { share: 0.07, color: C(0xc9a46a), m: WOOD, name: 'bat', geo: new THREE.CylinderGeometry(0.07, 0.11, 0.25, 16).translate(BAT_X, 0.52, 0) },      // shoulder
-      { share: 0.12, color: C(0x1f4fd6), m: MATTE, name: 'bat', geo: new THREE.CylinderGeometry(0.075, 0.075, 0.75, 16).translate(BAT_X, 1.0, 0) },  // rubber grip
-      { share: 0.38, color: C(0xb3121a), name: 'ball',
-        material: new THREE.MeshPhysicalMaterial({ map: cricketBallTex, roughness: 0.35, clearcoat: 0.8, clearcoatRoughness: 0.2 }),
-        geo: new THREE.SphereGeometry(BALL10_R, 40, 28).rotateZ(Math.PI / 2 - 0.4).translate(BALL10.x, BALL10.y, 0) },
-      // solid-only: knob, a sticker on the blade, the pitch
-      { color: C(0x1f4fd6), m: MATTE, name: 'bat', geo: new THREE.SphereGeometry(0.085, 16, 12).translate(BAT_X, 1.38, 0) },
-      { color: C(0xd92b2b), m: PAINTED, name: 'bat', geo: new THREE.BoxGeometry(0.32, 0.42, 0.01).translate(BAT_X, -0.1, 0.085) },
-      { color: C(0xd8b67a), m: MATTE, geo: new THREE.BoxGeometry(5, 0.02, 1.6).translate(0, BAT_BOTTOM + 0.01, 0) },
+      { share: 0.38, color: C(0xead4a4), material: willow, name: 'bat', geo: new THREE.ExtrudeGeometry(bladeShape, {
+        depth: BLADE_H - 0.08, bevelEnabled: true, bevelSize: 0.03, bevelThickness: 0.04, bevelSegments: 3,
+      }).rotateX(-Math.PI / 2).translate(BAT_X, BAT_BOTTOM + 0.04, 0) },
+      { share: 0.05, color: C(0xead4a4), material: willow, name: 'bat', // shoulders, where the handle is spliced in
+        geo: new THREE.CylinderGeometry(0.06, 0.22, 0.32, 20).scale(1, 1, 0.45).translate(BAT_X, BAT_BOTTOM + BLADE_H + 0.12, 0) },
+      { share: 0.09, color: C(0x1f3fae), name: 'bat', // rubber grip wound round the cane handle
+        material: new THREE.MeshStandardMaterial({ color: 0x1f3fae, map: gripTex, bumpMap: gripTex, bumpScale: 0.6, roughness: 0.9 }),
+        geo: new THREE.CylinderGeometry(0.062, 0.062, 0.82, 20).translate(BAT_X, BAT_BOTTOM + BLADE_H + 0.65, 0) },
+      { share: 0.06, color: C(0x9c1218), name: 'ball', // polished red leather
+        material: new THREE.MeshPhysicalMaterial({ color: 0x9c1218, roughness: 0.38, clearcoat: 0.7, clearcoatRoughness: 0.25, bumpMap: fabricTex, bumpScale: 0.2 }),
+        geo: new THREE.SphereGeometry(BALL10_R, 32, 24).translate(BALL10.x, BALL10.y, BALL10.z) },
+      { share: 0.42, color: C(0xf0dfb4), material: ash, geos: [-0.3, 0, 0.3].map((dx) =>
+        new THREE.CylinderGeometry(0.05, 0.05, STUMP_H, 16).translate(STUMPS_X + dx, BAT_BOTTOM + STUMP_H / 2, STUMPS_Z)) },
+      // solid-only: knob, a sticker on the blade, the ball's seam, the bails, the pitch and its creases
+      { color: C(0x1f3fae), m: MATTE, name: 'bat', geo: new THREE.SphereGeometry(0.075, 16, 12).scale(1, 0.6, 1).translate(BAT_X, BAT_BOTTOM + BLADE_H + 1.07, 0) },
+      { color: C(0xd92b2b), m: PAINTED, name: 'bat', geo: new THREE.BoxGeometry(0.3, 0.42, 0.008).translate(BAT_X, -0.15, 0.084) },
+      { color: C(0xf4efe2), m: MATTE, name: 'ball', geos: seamGeos },
+      { color: C(0xf0dfb4), material: ash, geos: [-0.15, 0.15].map((dx) =>
+        rod([STUMPS_X + dx - 0.17, BAT_BOTTOM + STUMP_H + 0.02, STUMPS_Z], [STUMPS_X + dx + 0.17, BAT_BOTTOM + STUMP_H + 0.02, STUMPS_Z], 0.028)) },
+      { color: C(0xcfae74), m: MATTE, geo: new THREE.BoxGeometry(5, 0.02, 1.9).translate(0, BAT_BOTTOM + 0.01, -0.15) },
+      { color: C(0xf7f7f2), m: MATTE, geos: [BAT_X + 0.45, STUMPS_X].map((x) => new THREE.BoxGeometry(0.06, 0.006, 1.9).translate(x, BAT_BOTTOM + 0.022, -0.15)) },
     ]);
     setPivot(cricket.named.bat, BAT_X, BAT_BOTTOM, 0);           // the bat rocks on its toe
     setPivot(cricket.named.ball, BALL10.x, BALL10.y, BALL10.z);  // the ball spins about its centre
 
-    // ---------- 11 → two Christmas candles in brass holders ----------
-    const CANDLE_X = [-0.95, 0.95], CANDLE_TOP = 0.95, CANDLES_BOTTOM = -1.45;
-    const candleTex = canvasTexture(128, (g, s) => { // candy-cane stripes winding round the wax
-      g.fillStyle = '#f7f1e3';
+    // ---------- 11 → two wax pillar candles in turned brass candlesticks ----------
+    const CANDLE_X = [-0.95, 0.95], CANDLE_R = 0.24, CANDLE_TOP = 0.95, CANDLES_BOTTOM = -1.45;
+    const CUP_Y = CANDLES_BOTTOM + 0.42; // where the candle sits in its candlestick
+    const waxGlowTex = canvasTexture(64, (g, s) => { // lit wax glows near the flame: bright at the top, fading down
+      const grad = g.createLinearGradient(0, 0, 0, s);
+      grad.addColorStop(0, '#ffffff');
+      grad.addColorStop(0.4, '#333333');
+      grad.addColorStop(1, '#000000');
+      g.fillStyle = grad;
       g.fillRect(0, 0, s, s);
-      g.fillStyle = '#d61f2c';
-      for (let x = -s; x < s * 2; x += 32) {
-        g.beginPath();
-        g.moveTo(x, 0);
-        g.lineTo(x + 14, 0);
-        g.lineTo(x + 14 - s / 2, s);
-        g.lineTo(x - s / 2, s);
-        g.fill();
-      }
     });
-    candleTex.wrapS = candleTex.wrapT = THREE.RepeatWrapping;
-    candleTex.repeat.set(1, 3);
+    const WAX = { color: 0xb81d24, roughness: 0.5, clearcoat: 0.25, clearcoatRoughness: 0.5 };
+    const candleWax = CANDLE_X.map(() => new THREE.MeshPhysicalMaterial({ ...WAX, emissive: 0xff5a1f, emissiveMap: waxGlowTex, emissiveIntensity: 0 }));
+    const candlePool = CANDLE_X.map(() => new THREE.MeshStandardMaterial({ color: 0xd4434a, roughness: 0.15, emissive: 0xff6a2a, emissiveIntensity: 0 }));
+    function glowCandle(i, on) {
+      candleWax[i].emissiveIntensity = on ? 0.9 : 0;
+      candlePool[i].emissiveIntensity = on ? 0.5 : 0;
+    }
+    // candlestick profile [radius, height]: foot, stem with a knop, drip pan, and the cup the candle stands in
+    const stickProfile = [[0, 0], [0.58, 0], [0.6, 0.03], [0.55, 0.07], [0.3, 0.11], [0.14, 0.17], [0.11, 0.24], [0.19, 0.29], [0.11, 0.34], [0.15, 0.39],
+      [0.42, 0.43], [0.46, 0.47], [0.44, 0.5], [0.3, 0.49], [CANDLE_R + 0.01, 0.42]].map(([r, y]) => new THREE.Vector2(r, CANDLES_BOTTOM + y));
+    const DRIPS = [[0.3, 0.26], [1.4, 0.5], [2.6, 0.18], [4.0, 0.4], [5.3, 0.3]]; // wax runs down the side: [angle round the candle, length]
+    const dripsGeo = (x) => mergeGeometries(DRIPS.map(([a, len]) => new THREE.CapsuleGeometry(0.032, len, 4, 8)
+      .translate(x + Math.cos(a) * (CANDLE_R + 0.012), CANDLE_TOP - 0.03 - len / 2, Math.sin(a) * (CANDLE_R + 0.012))));
     const hollyAngles = [0.4, 2.5, 4.4];
     const candles = buildModel([
-      { share: 0.62, color: C(0xe8545c), material: new THREE.MeshPhysicalMaterial({ map: candleTex, roughness: 0.45, clearcoat: 0.3 }),
-        geos: CANDLE_X.map((x) => new THREE.CylinderGeometry(0.26, 0.26, 2.05, 40).translate(x, CANDLE_TOP - 1.025, 0)) },
-      { share: 0.26, color: C(0xe0a800), m: BRASS, geos: CANDLE_X.flatMap((x) => [
-        new THREE.CylinderGeometry(0.55, 0.62, 0.1, 40).translate(x, CANDLES_BOTTOM + 0.05, 0),  // saucer
-        new THREE.CylinderGeometry(0.32, 0.36, 0.25, 32).translate(x, CANDLES_BOTTOM + 0.22, 0), // cup
-      ]) },
-      { share: 0.12, color: C(0x1f8a3a), m: { roughness: 0.4 }, geos: CANDLE_X.flatMap((x) => hollyAngles.map((a) =>
+      ...CANDLE_X.map((x, i) => ({ share: 0.3, color: C(0xb81d24), material: candleWax[i],
+        geo: new THREE.CylinderGeometry(CANDLE_R, CANDLE_R, CANDLE_TOP - CUP_Y, 40, 1, true).translate(x, (CANDLE_TOP + CUP_Y) / 2, 0) })),
+      { share: 0.3, color: C(0xe0a800), m: { ...BRASS, side: THREE.DoubleSide }, geos: CANDLE_X.map((x) => new THREE.LatheGeometry(stickProfile, 40).translate(x, 0, 0)) },
+      { share: 0.1, color: C(0x1f8a3a), m: { roughness: 0.4 }, geos: CANDLE_X.flatMap((x) => hollyAngles.map((a) =>
         new THREE.SphereGeometry(0.16, 12, 8).scale(1.6, 0.25, 0.7).rotateY(-a).translate(x + Math.cos(a) * 0.5, CANDLES_BOTTOM + 0.13, Math.sin(a) * 0.5))) },
-      { color: C(0x222222), m: MATTE, geos: CANDLE_X.map((x) => new THREE.CylinderGeometry(0.015, 0.015, 0.12, 8).translate(x, CANDLE_TOP + 0.05, 0)) }, // wicks
+      // solid-only: the pool of melted wax round each wick, the soft rim and the drips, wicks, holly berries
+      ...CANDLE_X.map((x, i) => ({ color: C(0xd4434a), material: candlePool[i],
+        geo: new THREE.CircleGeometry(CANDLE_R - 0.01, 32).rotateX(-Math.PI / 2).translate(x, CANDLE_TOP - 0.03, 0) })),
+      { color: C(0xb81d24), m: WAX, geos: CANDLE_X.flatMap((x) => [
+        new THREE.TorusGeometry(CANDLE_R - 0.018, 0.02, 8, 40).rotateX(Math.PI / 2).translate(x, CANDLE_TOP - 0.012, 0),
+        dripsGeo(x),
+      ]) },
+      { color: C(0x222222), m: MATTE, geos: CANDLE_X.map((x) => new THREE.CylinderGeometry(0.012, 0.012, 0.14, 8).translate(x, CANDLE_TOP + 0.03, 0)) },
       { color: C(0xd61f2c), m: { roughness: 0.3 }, geos: CANDLE_X.flatMap((x) => hollyAngles.map((a) =>
-        new THREE.SphereGeometry(0.06, 12, 8).translate(x + Math.cos(a + 0.6) * 0.4, CANDLES_BOTTOM + 0.17, Math.sin(a + 0.6) * 0.4))) }, // berries
+        new THREE.SphereGeometry(0.06, 12, 8).translate(x + Math.cos(a + 0.6) * 0.4, CANDLES_BOTTOM + 0.17, Math.sin(a + 0.6) * 0.4))) },
     ]);
     const candleFlames = CANDLE_X.map((x) => {
       const f = makeFlame(1.4);
-      f.position.set(x, CANDLE_TOP + 0.08, 0);
+      f.position.set(x, CANDLE_TOP + 0.06, 0);
       candles.group.add(f);
       return f;
     });
@@ -1916,13 +2021,20 @@
         g.fillText(String(h), s / 2 + Math.sin(a) * s * 0.33, s / 2 - Math.cos(a) * s * 0.33);
       }
     });
-    const bellGeo = (side) => new THREE.SphereGeometry(0.42, 32, 16, 0, Math.PI * 2, 0, Math.PI / 2)
-      .rotateZ(-side * 0.65).translate(side * Math.sin(0.65) * 1.25, CLOCK_Y + Math.cos(0.65) * 1.25, 0);
+    // the bells: a dome profile [radius, height], set round from the top of the case and pointing outwards
+    const bellProfile = [[0.44, 0], [0.45, 0.04], [0.42, 0.14], [0.34, 0.26], [0.2, 0.35], [0, 0.38]].map(([r, y]) => new THREE.Vector2(r, y));
+    const BELL_A = 0.65, BELL_AT = 1.2;
+    const onBell = (geo, side) => geo.rotateZ(-side * BELL_A).translate(side * Math.sin(BELL_A) * BELL_AT, CLOCK_Y + Math.cos(BELL_A) * BELL_AT, 0);
+    // a tapered hand with a short tail behind the pivot
+    const handGeo = (w, len, z) => new THREE.ExtrudeGeometry(new THREE.Shape([
+      [-w / 2, -0.12], [w / 2, -0.12], [w * 0.7, len * 0.55], [0, len], [-w * 0.7, len * 0.55],
+    ].map(([x, y]) => new THREE.Vector2(x, y))), { depth: 0.02, bevelEnabled: false }).translate(0, CLOCK_Y, z);
     const alarmClock = buildModel([
-      { share: 0.5, color: C(0xd61f2c), m: PAINTED, geo: new THREE.CylinderGeometry(1.15, 1.15, 0.45, 64).rotateX(Math.PI / 2).translate(0, CLOCK_Y, 0) },
-      { share: 0.25, color: C(0xfffaf0), material: new THREE.MeshStandardMaterial({ map: clockFaceTex, roughness: 0.4 }),
+      { share: 0.48, color: C(0xd61f2c), m: ENAMEL, geo: new THREE.CylinderGeometry(1.15, 1.15, 0.45, 64).rotateX(Math.PI / 2).translate(0, CLOCK_Y, 0) },
+      { share: 0.22, color: C(0xfffaf0), material: new THREE.MeshStandardMaterial({ map: clockFaceTex, roughness: 0.4 }),
         geo: new THREE.CircleGeometry(1.0, 64).translate(0, CLOCK_Y, 0.226) },
-      { share: 0.15, color: C(0xd5dde8), m: { ...CHROME, side: THREE.DoubleSide }, geos: [bellGeo(-1), bellGeo(1)] },
+      { share: 0.05, color: C(0xd5dde8), m: CHROME, geo: new THREE.TorusGeometry(1.08, 0.085, 16, 64).translate(0, CLOCK_Y, 0.225) }, // bezel round the dial
+      { share: 0.15, color: C(0xd5dde8), m: { ...CHROME, side: THREE.DoubleSide }, geos: [-1, 1].map((side) => onBell(new THREE.LatheGeometry(bellProfile, 32), side)) },
       { share: 0.05, color: C(0xd5dde8), m: CHROME, geos: [-1, 1].flatMap((side) => [
         rod([side * 0.55, CLOCK_Y - 1.0, 0], [side * 0.8, CLOCK_BOTTOM + 0.1, 0], 0.07),
         new THREE.SphereGeometry(0.1, 16, 12).translate(side * 0.82, CLOCK_BOTTOM + 0.1, 0),
@@ -1931,11 +2043,21 @@
         rod([0, CLOCK_Y + 1.1, 0], [0, CLOCK_Y + 1.55, 0], 0.03),
         new THREE.SphereGeometry(0.08, 16, 12).translate(0, CLOCK_Y + 1.55, 0),
       ] },
-      // solid-only: the hands and the cap holding them on
-      { color: C(0x1b1b1f), m: PAINTED, name: 'hour', geo: new THREE.BoxGeometry(0.09, 0.55, 0.03).translate(0, CLOCK_Y + 0.25, 0.25) },
-      { color: C(0x1b1b1f), m: PAINTED, name: 'minute', geo: new THREE.BoxGeometry(0.06, 0.82, 0.03).translate(0, CLOCK_Y + 0.37, 0.28) },
-      { color: C(0xe0a800), m: BRASS, geo: new THREE.CylinderGeometry(0.07, 0.07, 0.1, 16).rotateX(Math.PI / 2).translate(0, CLOCK_Y, 0.29) },
+      // solid-only: bell posts and knobs, the carry handle between them, the hands, their cap, and the glass
+      { color: C(0xd5dde8), m: CHROME, geos: [-1, 1].flatMap((side) => [
+        onBell(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 8).translate(0, 0.15, 0), side),
+        onBell(new THREE.SphereGeometry(0.055, 12, 8).translate(0, 0.41, 0), side),
+      ]) },
+      { color: C(0xd5dde8), m: CHROME, geo: new THREE.TorusGeometry(Math.sin(BELL_A) * (BELL_AT + 0.41), 0.03, 8, 40, Math.PI).scale(1, 0.45, 1)
+        .translate(0, CLOCK_Y + Math.cos(BELL_A) * (BELL_AT + 0.41), 0) },
+      { color: C(0x1b1b1f), m: PAINTED, name: 'hour', geo: handGeo(0.09, 0.55, 0.24) },
+      { color: C(0x1b1b1f), m: PAINTED, name: 'minute', geo: handGeo(0.06, 0.85, 0.265) },
+      { color: C(0xe0a800), m: BRASS, geo: new THREE.CylinderGeometry(0.06, 0.06, 0.06, 16).rotateX(Math.PI / 2).translate(0, CLOCK_Y, 0.27) },
+      { color: C(0xffffff), name: 'glass',
+        material: new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.14, roughness: 0.02, clearcoat: 1, depthWrite: false }),
+        geo: new THREE.CircleGeometry(1.0, 48).translate(0, CLOCK_Y, 0.305) },
     ]);
+    alarmClock.named.glass.children[0].castShadow = false; // or the glass would shade the whole dial
     setPivot(alarmClock.named.hour, 0, CLOCK_Y, 0);
     setPivot(alarmClock.named.minute, 0, CLOCK_Y, 0);
     setPivot(alarmClock.named.hammer, 0, CLOCK_Y + 1.1, 0);
@@ -1948,16 +2070,16 @@
       new THREE.Vector3(...KB), new THREE.Vector3(0.22, -0.8, 0), new THREE.Vector3(-0.18, -1.05, 0),
       new THREE.Vector3(0.18, -1.28, 0), new THREE.Vector3(0.04, KITE_BOTTOM, 0),
     ]);
-    const kiteBows = [0.3, 0.55, 0.8].flatMap((u) => {
+    const kiteBows = [0.3, 0.55, 0.8].flatMap((u) => { // flat ribbon bows tied along the tail
       const p = tailCurve.getPointAt(u);
-      return [1, -1].map((side) => new THREE.ConeGeometry(0.07, 0.18, 10).rotateZ(side * Math.PI / 2).translate(p.x - side * 0.09, p.y, 0));
+      return [1, -1].map((side) => new THREE.ConeGeometry(0.07, 0.18, 10).scale(1, 1, 0.25).rotateZ(side * Math.PI / 2).translate(p.x - side * 0.09, p.y, 0));
     });
-    const sailCloth = { side: THREE.DoubleSide, roughness: 0.7 };
+    const KITE_BELLY = -0.07; // the wind presses each panel back between the spars
     const kite = buildModel([
-      { share: 0.175, color: C(0xe3262b), m: sailCloth, geo: triangle(KT, KL, KC) },
-      { share: 0.175, color: C(0xffd23f), m: sailCloth, geo: triangle(KT, KC, KR) },
-      { share: 0.175, color: C(0x2a6fd6), m: sailCloth, geo: triangle(KL, KB, KC) },
-      { share: 0.175, color: C(0x35c46a), m: sailCloth, geo: triangle(KC, KB, KR) },
+      { share: 0.175, color: C(0xe3262b), m: CLOTH, geo: clothTriangle(KT, KL, KC, KITE_BELLY) },
+      { share: 0.175, color: C(0xffd23f), m: CLOTH, geo: clothTriangle(KT, KC, KR, KITE_BELLY) },
+      { share: 0.175, color: C(0x2a6fd6), m: CLOTH, geo: clothTriangle(KL, KB, KC, KITE_BELLY) },
+      { share: 0.175, color: C(0x35c46a), m: CLOTH, geo: clothTriangle(KC, KB, KR, KITE_BELLY) },
       { share: 0.08, color: C(0x6e4320), m: WOOD, geos: [rod(KT, KB, 0.025), rod(KL, KR, 0.025)].map((g) => g.translate(0, 0, 0.03)) },
       { share: 0.07, color: C(0xf4f4f4), m: MATTE, name: 'tail', geo: new THREE.TubeGeometry(tailCurve, 60, 0.015, 6, false) },
       { share: 0.15, color: C(0xff3d94), m: MATTE, name: 'tail', geos: kiteBows },
@@ -1980,38 +2102,68 @@
       pos.needsUpdate = true;
     }
 
-    // ---------- 14 → sailing boat: "4" = the sail on its mast, "1" = the little jib ----------
+    // ---------- 14 → sailing boat: "4" = the mainsail on its mast, "1" = the jib ----------
     const BOAT_BOTTOM = -1.55, BOAT_SINK = 0.3; // the hull sits this deep in the water
-    const hullShape = new THREE.Shape();
-    hullShape.moveTo(-1.55, -0.9);
-    hullShape.lineTo(1.8, -0.9);
-    hullShape.lineTo(1.2, -1.5);
-    hullShape.lineTo(-1.2, -1.5);
-    hullShape.closePath();
+    const HULL = { stern: -1.5, bow: 1.85, top: -0.9, beam: 0.47, depth: 0.6 }, DECK_Y = HULL.top - 0.04, MAST_X = 0.35;
+    const hullAt = (u) => ({ // one station of the hull: u = 0 at the stern .. 1 at the tip of the bow
+      x: lerp(HULL.stern, HULL.bow, u),
+      // half the width: a broad stern, widest before the middle, drawn in to a point at the bow
+      half: HULL.beam * (u < 0.4 ? lerp(0.78, 1, THREE.MathUtils.smoothstep(u, 0, 0.4)) : Math.pow(Math.max(0, Math.cos(((u - 0.4) / 0.6) * Math.PI / 2)), 0.7)),
+      sheer: HULL.top + 0.16 * u * u,         // the gunwale sweeps up towards the bow
+      depth: HULL.depth * (1 - 0.45 * u * u), // and the keel rises to meet it
+    });
+    // [z, y] round a station: a = -90° at one gunwale, 0 at the keel, +90° at the other
+    const hullSection = (h, a) => [h.half * Math.sin(a), h.sheer - h.depth * Math.pow(Math.max(0, Math.cos(a)), 0.8)];
+    const hullGeo = new THREE.PlaneGeometry(1, 1, 40, 14);
+    {
+      const pos = hullGeo.attributes.position, uv = hullGeo.attributes.uv;
+      for (let i = 0; i < pos.count; i++) {
+        const h = hullAt(uv.getX(i)), [z, y] = hullSection(h, (uv.getY(i) - 0.5) * Math.PI);
+        pos.setXYZ(i, h.x, y, z);
+      }
+      hullGeo.computeVertexNormals();
+    }
+    const transomShape = new THREE.Shape(Array.from({ length: 17 }, (_, k) => new THREE.Vector2(...hullSection(hullAt(0), (k / 16 - 0.5) * Math.PI))));
+    const deckShape = new THREE.Shape([ // the outline of the gunwale, seen from above: [x, z]
+      ...Array.from({ length: 41 }, (_, k) => hullAt(k / 40)).map((h) => new THREE.Vector2(h.x, h.half * 0.95)),
+      ...Array.from({ length: 40 }, (_, k) => hullAt((39 - k) / 40)).map((h) => new THREE.Vector2(h.x, -h.half * 0.95)),
+    ]);
+    const railGeo = (side) => new THREE.TubeGeometry(new THREE.CatmullRomCurve3(
+      Array.from({ length: 21 }, (_, k) => hullAt(k / 20)).map((h) => new THREE.Vector3(h.x, h.sheer, side * h.half))), 60, 0.035, 8, false);
+    const hullPaint = { ...ENAMEL, side: THREE.DoubleSide };
+    const deckWood = woodMat(0xb9824a, 0.5, 3, true), spar = woodMat(0xc79a5e, 1, 1);
+    deckWood.side = THREE.DoubleSide;
     const boat = buildModel([
-      { share: 0.35, color: C(0xd92b2b), m: PAINTED, geo: new THREE.ExtrudeGeometry(hullShape, {
-        depth: 0.9, bevelEnabled: true, bevelSize: 0.05, bevelThickness: 0.05, bevelSegments: 2,
-      }).translate(0, 0, -0.45) },
-      { share: 0.08, color: C(0x9a5b2c), m: WOOD, geo: new THREE.BoxGeometry(3.2, 0.06, 0.88).translate(0.12, -0.86, 0) }, // deck
-      { share: 0.07, color: C(0x8f5a2a), m: WOOD, geo: rod([0.35, -0.9, 0], [0.35, 1.55, 0], 0.05) },    // mast
-      { share: 0.03, color: C(0x8f5a2a), m: WOOD, geo: rod([0.35, -0.6, 0], [-1.25, -0.6, 0], 0.035) },  // boom
-      { share: 0.3, color: C(0xf7f4ec), m: sailCloth, geo: triangle([0.3, 1.45, 0], [-1.2, -0.52, 0], [0.3, -0.52, 0]) },
-      { share: 0.12, color: C(0xe3262b), m: sailCloth, geo: triangle([0.42, 1.3, 0], [0.42, -0.7, 0], [1.55, -0.75, 0]) },
-      { share: 0.05, color: C(0x2a6fd6), m: sailCloth, geo: triangle([0.35, 1.58, 0], [0.35, 1.36, 0], [-0.1, 1.47, 0]) },  // pennant
-      // solid-only: portholes
-      { color: C(0x1b2a3a), m: { roughness: 0.1 }, geos: [-0.6, 0, 0.6].map((x) =>
-        new THREE.CylinderGeometry(0.1, 0.1, 0.04, 20).rotateX(Math.PI / 2).translate(x, -1.15, 0.5)) },
+      { share: 0.3, color: C(0xc8202a), m: hullPaint, geo: hullGeo },
+      { share: 0.03, color: C(0xc8202a), m: hullPaint, geo: new THREE.ShapeGeometry(transomShape).rotateY(Math.PI / 2).translate(HULL.stern, 0, 0) },
+      { share: 0.08, color: C(0xb9824a), material: deckWood, geo: new THREE.ShapeGeometry(deckShape).rotateX(-Math.PI / 2).translate(0, DECK_Y, 0) },
+      { share: 0.08, color: C(0xc79a5e), material: spar, geos: [
+        rod([MAST_X, DECK_Y, 0], [MAST_X, 1.55, 0], 0.05),      // mast
+        rod([MAST_X, -0.6, 0], [-1.25, -0.6, 0], 0.035),        // boom
+      ] },
+      { share: 0.04, color: C(0xf4f4f4), m: PAINTED, geos: [railGeo(1), railGeo(-1)] }, // rubbing strake along each gunwale
+      // the sails fill with wind, bellying away from the camera
+      { share: 0.3, color: C(0xf7f4ec), m: CLOTH, geo: clothTriangle([0.3, 1.45, 0], [-1.2, -0.55, 0], [0.3, -0.55, 0], -0.2, 14) },
+      { share: 0.14, color: C(0xe3262b), m: CLOTH, geo: clothTriangle([0.42, 1.3, 0], [0.42, -0.72, 0], [1.7, -0.76, 0], -0.15, 12) },
+      { share: 0.03, color: C(0x2a6fd6), m: CLOTH, geo: clothTriangle([MAST_X, 1.58, 0], [MAST_X, 1.36, 0], [-0.1, 1.47, 0], 0.02, 4) }, // pennant
+      // solid-only: forestay, backstay and a shroud to each side; rudder and tiller
+      { color: C(0xc9d2e3), m: STEEL, geos: [
+        rod([MAST_X, 1.5, 0], [HULL.bow - 0.06, -0.76, 0], 0.012), rod([MAST_X, 1.5, 0], [HULL.stern + 0.03, HULL.top, 0], 0.012),
+        rod([MAST_X, 1.15, 0], [MAST_X, HULL.top, 0.45], 0.012), rod([MAST_X, 1.15, 0], [MAST_X, HULL.top, -0.45], 0.012),
+      ] },
+      { color: C(0xc8202a), m: hullPaint, geo: new THREE.BoxGeometry(0.3, 0.62, 0.035).translate(HULL.stern - 0.13, -1.22, 0) },
+      { color: C(0xc79a5e), material: spar, geo: rod([HULL.stern - 0.1, -0.86, 0], [HULL.stern + 0.5, -0.76, 0], 0.025) },
     ]);
     // a little Santa standing on the deck, in front of the sail, facing the camera
     const boatSanta = makeSanta();
     boatSanta.scale.setScalar(0.45);
-    boatSanta.position.set(-0.5, -0.83, 0.25);
+    boatSanta.position.set(-0.5, DECK_Y, 0.22);
     boatSanta.rotation.y = -Math.PI / 2;
     boat.group.add(boatSanta);
     // the water it floats on: a gently rippling strip across the scene
     const water = (() => {
       const geo = new THREE.PlaneGeometry(40, 9, 80, 18).rotateX(-Math.PI / 2);
-      const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: 0x2b86d6, roughness: 0.15, metalness: 0.1 }));
+      const mesh = new THREE.Mesh(geo, new THREE.MeshPhysicalMaterial({ color: 0x1f6fb5, roughness: 0.1, clearcoat: 1, clearcoatRoughness: 0.05 }));
       mesh.position.set(0, GROUND_Y + 0.02, -1);
       mesh.receiveShadow = true;
       mesh.visible = false;
@@ -2023,7 +2175,8 @@
           const p = geo.attributes.position;
           for (let i = 0; i < p.count; i++) {
             const x = base[i * 3], z = base[i * 3 + 2];
-            p.setY(i, Math.sin(x * 1.3 + t * 2) * 0.03 + Math.sin(z * 2.1 - t * 1.6) * 0.025);
+            // a long swell with shorter chop running across it
+            p.setY(i, Math.sin(x * 1.3 + t * 2) * 0.035 + Math.sin(z * 2.1 - t * 1.6) * 0.025 + Math.sin(x * 3.7 + z * 2.9 + t * 3.1) * 0.012);
           }
           p.needsUpdate = true;
           geo.computeVertexNormals();
@@ -2032,10 +2185,11 @@
     })();
 
     // ---------- 15 → football goal and ball; Santa takes the shot ----------
-    const GOAL_B = -1.45, GOAL_H = 1.5, GOAL_W = 1.1, GOAL_D = 0.9, GOAL_X = 1.0, GOAL_TURN = 0.6; // turned to face the camera a little
+    // goal space: x = depth behind the goal line, z = along the line; the whole goal is turned to face the camera a little
+    const GOAL_B = -1.45, GOAL_H = 1.8, GOAL_W = 1.2, GOAL_D = 1.0, GOAL_TOP_D = 0.4, GOAL_X = 0.9, GOAL_TURN = 0.6;
     const atGoal = (geo) => geo.rotateY(GOAL_TURN).translate(GOAL_X, 0, 0);
-    const BALL15_R = 0.33, BALL15 = new THREE.Vector3(-1.2, GOAL_B + BALL15_R, 0);
-    const GOAL_TARGET = new THREE.Vector3(GOAL_D * 0.5, GOAL_B + 0.75, 0).applyAxisAngle(UP, GOAL_TURN).add(new THREE.Vector3(GOAL_X, 0, 0));
+    const BALL15_R = 0.2, BALL15 = new THREE.Vector3(-1.2, GOAL_B + BALL15_R, 0);
+    const GOAL_TARGET = new THREE.Vector3(0.45, GOAL_B + 0.7, 0).applyAxisAngle(UP, GOAL_TURN).add(new THREE.Vector3(GOAL_X, 0, 0));
     // net panel: a grid stretched between four corners (two may be the same, for the triangular sides)
     function netPatch(a, b, c, d, nu, nv) {
       const geo = new THREE.PlaneGeometry(1, 1, nu, nv);
@@ -2052,52 +2206,95 @@
       geo.computeVertexNormals();
       return geo;
     }
-    const footballTex = canvasTexture(256, (g, s) => {
-      g.fillStyle = '#ffffff';
+    // the net: white cord in square meshes, see-through between the cords (the texture is its alpha: white = cord)
+    const netTex = canvasTexture(64, (g, s) => {
+      g.fillStyle = '#000000';
       g.fillRect(0, 0, s, s);
-      g.fillStyle = '#15181d';
-      for (let r = 0; r < 4; r++) {
-        for (let c = 0; c < 6; c++) {
-          const cx = (c + (r % 2) * 0.5) * (s / 6), cy = (r + 0.5) * (s / 4);
-          g.beginPath();
-          for (let k = 0; k < 5; k++) {
-            const a = (k / 5) * Math.PI * 2;
-            g.lineTo(cx + Math.cos(a) * s * 0.055, cy + Math.sin(a) * s * 0.055);
-          }
-          g.fill();
-        }
-      }
+      g.strokeStyle = '#ffffff';
+      g.lineWidth = 8;
+      g.strokeRect(0, 0, s, s); // one mesh per tile
     });
+    netTex.wrapS = netTex.wrapT = THREE.RepeatWrapping;
+    netTex.repeat.set(12, 9);
+    // the smaller panels show fewer meshes, so that every mesh stays about the same size
+    const meshes = (geo, su, sv) => {
+      const uv = geo.attributes.uv;
+      for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * su, uv.getY(i) * sv);
+      return geo;
+    };
+    const netMat = new THREE.MeshStandardMaterial({ color: 0xffffff, alphaMap: netTex, transparent: true, alphaTest: 0.2, side: THREE.DoubleSide, roughness: 0.9 });
+    // the classic ball: white leather with a black pentagon at each of the 12 corners of an icosahedron
+    const PHI = (1 + Math.sqrt(5)) / 2;
+    const pentagonDirs = [1, -1].flatMap((s1) => [1, -1].flatMap((s2) => [[0, s1, s2 * PHI], [s1, s2 * PHI, 0], [s1 * PHI, 0, s2]]));
+    const pentagons = mergeGeometries(pentagonDirs.map((d) => new THREE.SphereGeometry(BALL15_R * 1.012, 5, 3, 0, Math.PI * 2, 0, 0.36)
+      .applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, new THREE.Vector3(...d).normalize())))).translate(BALL15.x, BALL15.y, 0);
     const GT = GOAL_B + GOAL_H;
     const football = buildModel([
-      { share: 0.3, color: C(0xf4f4f4), m: PAINTED, geos: [
+      { share: 0.3, color: C(0xf4f4f4), m: ENAMEL, geos: [ // posts and crossbar
         rod([0, GOAL_B, GOAL_W], [0, GT, GOAL_W], 0.06), rod([0, GOAL_B, -GOAL_W], [0, GT, -GOAL_W], 0.06),
         rod([0, GT, -GOAL_W - 0.06], [0, GT, GOAL_W + 0.06], 0.06),
       ].map(atGoal) },
-      { share: 0.1, color: C(0xc9d2e3), m: STEEL, geos: [
-        rod([0, GT, GOAL_W], [GOAL_D, GOAL_B, GOAL_W], 0.03), rod([0, GT, -GOAL_W], [GOAL_D, GOAL_B, -GOAL_W], 0.03),
-        rod([GOAL_D, GOAL_B, -GOAL_W], [GOAL_D, GOAL_B, GOAL_W], 0.03),
+      { share: 0.1, color: C(0xc9d2e3), m: STEEL, geos: [ // the frame that holds the net out behind
+        ...[GOAL_W, -GOAL_W].flatMap((z) => [
+          rod([0, GT, z], [GOAL_TOP_D, GT, z], 0.03), rod([GOAL_TOP_D, GT, z], [GOAL_D, GOAL_B, z], 0.03), rod([0, GOAL_B + 0.03, z], [GOAL_D, GOAL_B + 0.03, z], 0.03),
+        ]),
+        rod([GOAL_TOP_D, GT, -GOAL_W], [GOAL_TOP_D, GT, GOAL_W], 0.03), rod([GOAL_D, GOAL_B + 0.03, -GOAL_W], [GOAL_D, GOAL_B + 0.03, GOAL_W], 0.03),
       ].map(atGoal) },
-      { share: 0.25, color: C(0xffffff), name: 'net',
-        material: new THREE.MeshBasicMaterial({ color: 0xffffff, wireframe: true, transparent: true, opacity: 0.75 }),
-        geos: [
-          netPatch([0, GT, -GOAL_W], [0, GT, GOAL_W], [GOAL_D, GOAL_B, GOAL_W], [GOAL_D, GOAL_B, -GOAL_W], 14, 10),
-          ...[GOAL_W, -GOAL_W].map((z) => netPatch([0, GT, z], [0, GT, z], [GOAL_D, GOAL_B, z], [0, GOAL_B, z], 6, 10)),
-        ].map(atGoal) },
-      { share: 0.35, color: C(0xf4f4f4), name: 'ball',
-        material: new THREE.MeshPhysicalMaterial({ map: footballTex, roughness: 0.4, clearcoat: 0.6 }),
+      { share: 0.4, color: C(0xffffff), name: 'net', material: netMat, geos: [
+        meshes(netPatch([0, GT, -GOAL_W], [0, GT, GOAL_W], [GOAL_TOP_D, GT, GOAL_W], [GOAL_TOP_D, GT, -GOAL_W], 12, 3), 1, 2 / 9), // roof
+        netPatch([GOAL_TOP_D, GT, -GOAL_W], [GOAL_TOP_D, GT, GOAL_W], [GOAL_D, GOAL_B, GOAL_W], [GOAL_D, GOAL_B, -GOAL_W], 12, 9),   // back
+        ...[GOAL_W, -GOAL_W].map((z) => meshes(netPatch([0, GT, z], [GOAL_TOP_D, GT, z], [GOAL_D, GOAL_B, z], [0, GOAL_B, z], 6, 9), 1 / 3, 1)), // sides
+      ].map(atGoal) },
+      { share: 0.2, color: C(0xf7f7f7), name: 'ball',
+        material: new THREE.MeshPhysicalMaterial({ color: 0xf7f7f7, roughness: 0.35, clearcoat: 0.6, clearcoatRoughness: 0.3 }),
         geo: new THREE.SphereGeometry(BALL15_R, 32, 24).translate(BALL15.x, BALL15.y, 0) },
+      // solid-only: the ball's black panels, and the goal line chalked on the grass
+      { color: C(0x15181d), m: { roughness: 0.4 }, name: 'ball', geo: pentagons },
+      { color: C(0xf7f7f2), m: MATTE, geo: atGoal(new THREE.BoxGeometry(0.07, 0.006, GOAL_W * 2 + 0.5).translate(0, GOAL_B + 0.004, 0)) },
     ]);
     setPivot(football.named.ball, BALL15.x, BALL15.y, 0);
     setPivot(football.named.net, GOAL_X, GOAL_B + GOAL_H / 2, 0);
 
-    // ---------- 16 → Christmas tree: three tiers, baubles, fairy lights and a star ----------
-    const TREE_BOTTOM = -1.45, TREE_STAR_Y = 1.56;
-    const TIERS = [[1.25, 1.2, -0.35], [1.0, 1.05, 0.3], [0.7, 0.95, 0.9]]; // [radius, height, centre y]
+    // ---------- 16 → Christmas tree: layers of drooping fir boughs, a garland, baubles, fairy lights and a star ----------
+    const TREE_BOTTOM = -1.45, TREE_STAR_Y = 1.6;
+    const TIERS = [[1.25, 0.95, -0.5], [1.07, 0.9, -0.12], [0.89, 0.85, 0.25], [0.7, 0.8, 0.6], [0.5, 0.72, 0.92], [0.3, 0.6, 1.2]]; // [radius, height, centre y]
     const onTree = (tier, u, a, out) => { // a point on a tier's cone: u = 0 at its rim .. 1 at its tip
       const [r, h, cy] = TIERS[tier], rr = r * (1 - u) + out;
       return new THREE.Vector3(Math.cos(a) * rr, cy - h / 2 + u * h, Math.sin(a) * rr);
     };
+    // one layer of boughs: a cone whose rim is drawn out into branch tips that droop at their ends
+    function boughs([r, h, cy], k) {
+      const geo = new THREE.ConeGeometry(r, h, 44, 6, true), pos = geo.attributes.position, TIPS = 11;
+      for (let i = 0; i < pos.count; i++) {
+        const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+        const out = 0.5 - y / h; // 0 at the top of the layer .. 1 at its rim
+        const tip = Math.cos(Math.atan2(z, x) * TIPS + k * 1.3);
+        pos.setXYZ(i, x * (1 + out * 0.16 * tip), y - out * out * 0.1 * (1 + tip), z * (1 + out * 0.16 * tip));
+      }
+      geo.computeVertexNormals();
+      return geo.translate(0, cy, 0);
+    }
+    const needleTex = canvasTexture(128, (g, s) => { // fir needles: short strokes in many greens
+      g.fillStyle = '#1c5a2e';
+      g.fillRect(0, 0, s, s);
+      g.lineWidth = 1;
+      for (let i = 0; i < 900; i++) {
+        const v = rand(), x = rand() * s, y = rand() * s, a = Math.PI / 2 + (rand() - 0.5) * 0.9;
+        g.strokeStyle = `rgb(${Math.floor(20 + v * 50)},${Math.floor(90 + v * 90)},${Math.floor(40 + v * 40)})`;
+        g.beginPath();
+        g.moveTo(x, y);
+        g.lineTo(x + Math.cos(a) * 7, y + Math.sin(a) * 7);
+        g.stroke();
+      }
+    });
+    needleTex.wrapS = needleTex.wrapT = THREE.RepeatWrapping;
+    needleTex.repeat.set(6, 2);
+    const needles = new THREE.MeshStandardMaterial({ map: needleTex, bumpMap: needleTex, bumpScale: 0.8, roughness: 0.85, side: THREE.DoubleSide });
+    // a gold tinsel garland winding up round the tree
+    const garland = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(Array.from({ length: 121 }, (_, i) => {
+      const t = i / 120, y = lerp(-0.8, 1.3, t), a = t * Math.PI * 9, r = (1.05 * (1.5 - y)) / 2.45 + 0.04;
+      return new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r);
+    })), 360, 0.022, 6, false);
     const starShape = new THREE.Shape();
     for (let k = 0; k < 10; k++) {
       const r = k % 2 ? 0.1 : 0.24, a = Math.PI / 2 + (k * Math.PI) / 5;
@@ -2112,20 +2309,24 @@
     const tree = buildModel([
       { share: 0.06, color: C(0xc8161d), m: PAINTED, geo: new THREE.CylinderGeometry(0.42, 0.32, 0.4, 32).translate(0, TREE_BOTTOM + 0.2, 0) }, // pot
       { share: 0.03, color: C(0x6e4320), m: WOOD, geo: new THREE.CylinderGeometry(0.12, 0.14, 0.3, 16).translate(0, -0.95, 0) },             // trunk
-      { share: 0.55, color: C(0x1f7a3a), m: { roughness: 0.8 }, geos: TIERS.map(([r, h, cy]) => new THREE.ConeGeometry(r, h, 40).translate(0, cy, 0)) },
+      { share: 0.55, color: C(0x1f7a3a), material: needles, geos: TIERS.map(boughs) },
       { share: 0.06, color: C(0xffd21f), name: 'star', material: starMat, geo: new THREE.ExtrudeGeometry(starShape, {
         depth: 0.06, bevelEnabled: true, bevelSize: 0.02, bevelThickness: 0.02, bevelSegments: 1,
       }).translate(0, TREE_STAR_Y, -0.03) },
-      ...BAUBLE_COLORS.map((hex, c) => ({ share: 0.04, color: C(hex), m: { metalness: 0.5, roughness: 0.2 },
+      // glass baubles hanging from the branch tips, and strings of fairy lights
+      ...BAUBLE_COLORS.map((hex, c) => ({ share: 0.04, color: C(hex), m: { metalness: 0.7, roughness: 0.12 },
         geos: Array.from({ length: 6 }, (_, k) => {
-          const i = k * 3 + c, p = onTree(i % 3, 0.15 + (i % 2) * 0.25, i * 1.7 + 0.5, 0.05);
-          return new THREE.SphereGeometry(0.08, 16, 12).translate(p.x, p.y, p.z);
+          const i = k * 3 + c, p = onTree(i % TIERS.length, 0.08 + (i % 2) * 0.2, i * 1.7 + 0.5, 0.07);
+          return new THREE.SphereGeometry(0.085, 20, 14).translate(p.x, p.y - 0.06, p.z);
         }) })),
       ...treeLightMats.map((material, c) => ({ share: 0.045, color: C(LIGHT_COLORS[c]), material,
         geos: Array.from({ length: 12 }, (_, k) => {
-          const i = k * 4 + c, p = onTree(i % 3, 0.1 + ((i * 0.37) % 0.72), i * 2.4, 0.03);
+          const i = k * 4 + c, p = onTree(i % TIERS.length, 0.1 + ((i * 0.37) % 0.6), i * 2.4, 0.05);
           return new THREE.SphereGeometry(0.045, 10, 8).translate(p.x, p.y, p.z);
         }) })),
+      // solid-only: the garland, and a brass rim on the pot
+      { color: C(0xf2c230), m: { metalness: 0.9, roughness: 0.35 }, geo: garland },
+      { color: C(0xe0a800), m: BRASS, geo: new THREE.TorusGeometry(0.42, 0.03, 8, 32).rotateX(Math.PI / 2).translate(0, TREE_BOTTOM + 0.4, 0) },
     ]);
     setPivot(tree.named.star, 0, TREE_STAR_Y, 0);
     const GIFT_SMALL = 0.5;
@@ -2148,15 +2349,33 @@
       new THREE.BoxGeometry(w + 0.01, h + 0.01, 0.25).translate(0, y, 0),
     ];
     const presentRibbon = ribbonMat(0xf2c230);
+    // wrapping paper: red, printed with rows of cream and white dots
+    const paperTex = canvasTexture(256, (g, s) => {
+      g.fillStyle = '#c81826';
+      g.fillRect(0, 0, s, s);
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          g.fillStyle = (r + c) % 3 ? '#f6e3a1' : '#ffffff';
+          g.beginPath();
+          g.arc((c + (r % 2) * 0.5 + 0.25) * (s / 8), (r + 0.5) * (s / 8), s * 0.02, 0, Math.PI * 2);
+          g.fill();
+        }
+      }
+    });
+    paperTex.wrapS = paperTex.wrapT = THREE.RepeatWrapping;
+    paperTex.repeat.set(2, 2);
+    const paper = new THREE.MeshStandardMaterial({ map: paperTex, roughness: 0.5 });
+    const bowLoop = (side) => new THREE.TorusGeometry(0.2, 0.045, 10, 24).scale(1, 1, 2.6) // a loop of wide, flat ribbon
+      .rotateZ(-side * 0.5).translate(side * 0.2, LID_TOP + 0.16, 0);
+    const bowTail = (side) => new THREE.BoxGeometry(0.5, 0.02, 0.22).rotateZ(-side * 0.12).translate(side * 0.45, LID_TOP + 0.03, 0.02);
     const present = buildModel([
-      { share: 0.55, color: C(0xd61f2c), m: { roughness: 0.55 }, geo: new THREE.BoxGeometry(BOX17.w, BOX17.h, BOX17.d).translate(0, BOX17_Y, 0) },
+      { share: 0.55, color: C(0xc81826), material: paper, geo: new RoundedBoxGeometry(BOX17.w, BOX17.h, BOX17.d, 3, 0.05).translate(0, BOX17_Y, 0) },
       { share: 0.12, color: C(0xf2c230), material: presentRibbon, geos: bandGeos(BOX17, BOX17_Y) },
-      { share: 0.2, color: C(0xd61f2c), m: { roughness: 0.55 }, name: 'lid', geo: new THREE.BoxGeometry(LID17.w, LID17.h, LID17.d).translate(0, LID_Y, 0) },
+      { share: 0.2, color: C(0xc81826), material: paper, name: 'lid', geo: new RoundedBoxGeometry(LID17.w, LID17.h, LID17.d, 3, 0.05).translate(0, LID_Y, 0) },
       { share: 0.13, color: C(0xf2c230), material: presentRibbon, name: 'lid', geos: [
         ...bandGeos(LID17, LID_Y),
-        new THREE.TorusGeometry(0.17, 0.05, 10, 24).rotateZ(0.5).translate(-0.17, LID_TOP + 0.13, 0),
-        new THREE.TorusGeometry(0.17, 0.05, 10, 24).rotateZ(-0.5).translate(0.17, LID_TOP + 0.13, 0),
-        new THREE.SphereGeometry(0.08, 12, 8).translate(0, LID_TOP + 0.06, 0),
+        bowLoop(-1), bowLoop(1), bowTail(-1), bowTail(1),
+        new THREE.SphereGeometry(0.09, 16, 12).scale(1, 0.8, 1.2).translate(0, LID_TOP + 0.07, 0), // the knot
       ] },
     ]);
     setPivot(present.named.lid, 0, LID_Y, 0);
@@ -2169,7 +2388,9 @@
       for (let i = 0; i <= 160; i++) coil.push(new THREE.Vector3(Math.cos(i * 0.35) * 0.22, (i / 160) * LEN, Math.sin(i * 0.35) * 0.22));
       const spring = solid(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(coil), 320, 0.035, 8, false), makeMat(C(0xc9d2e3), CHROME));
       spring.position.y = BASE;
-      const fur = makeMat(C(0xa86b3c), MATTE), light = makeMat(C(0xe6c19a), MATTE), black = makeMat(C(0x111111), { roughness: 0.2 });
+      // plush fur: rough, with a soft sheen where the light grazes it
+      const plush = (hex, sheen) => new THREE.MeshPhysicalMaterial({ color: hex, roughness: 0.95, sheen: 1, sheenColor: C(sheen), sheenRoughness: 0.6, bumpMap: fabricTex, bumpScale: 0.5 });
+      const fur = plush(0xa86b3c, 0xe0b080), light = plush(0xe6c19a, 0xfff0d8), black = makeMat(C(0x111111), { roughness: 0.2 });
       const head = new THREE.Group();
       head.add(
         solid(new THREE.SphereGeometry(HEAD_R, 32, 24), fur),
@@ -2193,64 +2414,111 @@
     })();
     present.group.add(jack.group);
 
-    // ---------- 18 → toy steam train: engine and a wagon, on a track across the scene ----------
-    const TRAIN_BOTTOM = -1.45, RAIL_TOP = 0.09, WHEEL_R = 0.26, WHEEL_Z = 0.47;
-    const WHEEL_X = [-1.7, -0.8, 0.15, 0.95, 1.7];
-    const CHIMNEY_TOP = new THREE.Vector3(1.7, 0.45, 0);
-    const wheelDisc = () => new THREE.CylinderGeometry(WHEEL_R, WHEEL_R, 0.08, 28).rotateX(Math.PI / 2);
+    // ---------- 18 → steam locomotive pulling an open wagon, on a track across the scene ----------
+    const TRAIN_BOTTOM = -1.45, RAIL_TOP = 0.09, WHEEL_Z = 0.47;
+    const DRIVER_R = 0.34, DRIVER_X = [0.3, 1.05], CRANK = 0.17; // the two big driving wheels, and how far out their crank pins sit
+    const WHEELS = [[-1.75, 0.22], [-0.8, 0.22], ...DRIVER_X.map((x) => [x, DRIVER_R]), [1.78, 0.18]]; // [x, radius]: wagon, drivers, pilot wheel
+    const BOILER_Y = -0.5, BOILER_R = 0.4, WAGON_FLOOR = -0.89;
+    const CHIMNEY_TOP = new THREE.Vector3(1.9, 0.45, 0);
+    const alongTrain = (geo) => geo.rotateZ(Math.PI / 2); // lay a cylinder down along the train
+    const cowcatcher = new THREE.Shape([[2.16, -0.95], [2.52, -1.38], [2.16, -1.38]].map(([x, y]) => new THREE.Vector2(x, y)));
+    const sootBlack = { metalness: 0.6, roughness: 0.5 };
     const train = buildModel([
-      { share: 0.2, color: C(0xd61f2c), m: PAINTED, geo: new THREE.CylinderGeometry(0.42, 0.42, 1.4, 32).rotateZ(Math.PI / 2).translate(1.3, -0.55, 0) }, // boiler
-      { share: 0.02, color: C(0x2a2d33), m: STEEL, geo: new THREE.CylinderGeometry(0.34, 0.34, 0.06, 32).rotateZ(Math.PI / 2).translate(2.02, -0.55, 0) },
-      { share: 0.03, color: C(0xe0a800), m: BRASS, geo: new THREE.SphereGeometry(0.16, 16, 12).translate(1.1, -0.13, 0) },                               // steam dome
-      { share: 0.15, color: C(0x1f5fbf), m: PAINTED, geo: new THREE.BoxGeometry(0.8, 1.05, 0.85).translate(0.2, -0.45, 0) },                            // cab
-      { share: 0.05, color: C(0x2a2d33), m: PAINTED, geo: new THREE.BoxGeometry(1.0, 0.1, 1.0).translate(0.2, 0.12, 0) },                               // cab roof
-      { share: 0.15, color: C(0x2a2d33), m: STEEL, geos: [
-        new THREE.BoxGeometry(2.2, 0.18, 0.8).translate(0.95, -1.05, 0),  // engine chassis
-        new THREE.BoxGeometry(1.6, 0.12, 0.8).translate(-1.25, -1.05, 0), // wagon chassis
+      { share: 0.17, color: C(0x1e6b3c), m: ENAMEL, geo: alongTrain(new THREE.CylinderGeometry(BOILER_R, BOILER_R, 1.15, 40)).translate(1.175, BOILER_Y, 0) },             // boiler
+      { share: 0.06, color: C(0x23262b), m: sootBlack, geo: alongTrain(new THREE.CylinderGeometry(BOILER_R + 0.02, BOILER_R + 0.02, 0.3, 40)).translate(1.9, BOILER_Y, 0) }, // smokebox
+      { share: 0.03, color: C(0xe0a800), m: BRASS, geo: new THREE.SphereGeometry(0.16, 20, 14).scale(1, 1.2, 1).translate(1.25, BOILER_Y + BOILER_R, 0) },                   // steam dome
+      { share: 0.15, color: C(0x1e6b3c), m: ENAMEL, geo: new RoundedBoxGeometry(0.8, 1.05, 0.86, 2, 0.04).translate(0.2, -0.425, 0) },                                      // cab
+      { share: 0.05, color: C(0x23262b), m: PAINTED, geo: new RoundedBoxGeometry(1.0, 0.1, 1.0, 2, 0.04).translate(0.2, 0.14, 0) },                                        // cab roof
+      { share: 0.12, color: C(0x23262b), m: STEEL, geos: [
+        new THREE.BoxGeometry(2.3, 0.14, 0.78).translate(0.95, -1.02, 0),  // running board
+        new THREE.BoxGeometry(1.5, 0.1, 0.7).translate(-1.275, -1.02, 0),  // wagon frame
       ] },
-      { share: 0.05, color: C(0x2a2d33), m: STEEL, geos: [
-        new THREE.CylinderGeometry(0.12, 0.1, 0.45, 16).translate(CHIMNEY_TOP.x, 0.05, 0),
-        new THREE.CylinderGeometry(0.2, 0.12, 0.15, 16).translate(CHIMNEY_TOP.x, CHIMNEY_TOP.y - 0.12, 0),
+      { share: 0.05, color: C(0x23262b), m: sootBlack, geos: [ // chimney with a flared cap
+        new THREE.CylinderGeometry(0.1, 0.12, 0.5, 20).translate(CHIMNEY_TOP.x, 0.15, 0),
+        new THREE.CylinderGeometry(0.17, 0.11, 0.1, 20).translate(CHIMNEY_TOP.x, CHIMNEY_TOP.y - 0.05, 0),
       ] },
-      { share: 0.18, color: C(0x1f9e55), m: PAINTED, geo: new THREE.BoxGeometry(1.55, 0.6, 0.85).translate(-1.25, -0.7, 0) },                           // wagon
+      { share: 0.2, color: C(0xa9713c), material: woodMat(0xa9713c, 1, 3, true), geos: [ // open wagon of planks: floor, sides and ends
+        new THREE.BoxGeometry(1.55, 0.08, 0.86).translate(-1.275, WAGON_FLOOR - 0.04, 0),
+        ...[0.41, -0.41].map((z) => new THREE.BoxGeometry(1.55, 0.26, 0.04).translate(-1.275, WAGON_FLOOR + 0.13, z)),
+        ...[-2.03, -0.52].map((x) => new THREE.BoxGeometry(0.04, 0.26, 0.86).translate(x, WAGON_FLOOR + 0.13, 0)),
+      ] },
       // sampled for the morph only: the spinning wheels below take their place
-      { share: 0.17, color: C(0xd61f2c), m: PAINTED, name: 'wheelPts', geos: WHEEL_X.flatMap((x) => [WHEEL_Z, -WHEEL_Z].map((z) => wheelDisc().translate(x, TRAIN_BOTTOM + WHEEL_R, z))) },
-      // solid-only: windows, headlamp, coupling
-      { color: C(0x9fd8ff), m: { roughness: 0.05, metalness: 0.2 }, geo: new THREE.BoxGeometry(0.42, 0.34, 0.87).translate(0.22, -0.22, 0) },
-      { color: C(0xfff2b0), m: { emissive: C(0xffd860), emissiveIntensity: 1 }, geo: new THREE.SphereGeometry(0.09, 16, 12).translate(2.06, -0.2, 0) },
-      { color: C(0x2a2d33), m: STEEL, geo: rod([-0.47, -1.02, 0], [-0.15, -1.02, 0], 0.04) },
+      { share: 0.17, color: C(0xc8161d), m: PAINTED, name: 'wheelPts', geos: WHEELS.flatMap(([x, r]) => [WHEEL_Z, -WHEEL_Z].map((z) =>
+        new THREE.CylinderGeometry(r, r, 0.07, 28).rotateX(Math.PI / 2).translate(x, TRAIN_BOTTOM + r, z))) },
+      // solid-only: brass boiler bands and whistle, smokebox door, cab windows, headlamp, buffer beam, cowcatcher, cylinders, coupling
+      { color: C(0xe0a800), m: BRASS, geos: [
+        ...[0.75, 1.15, 1.55].map((x) => new THREE.TorusGeometry(BOILER_R + 0.005, 0.018, 8, 40).rotateY(Math.PI / 2).translate(x, BOILER_Y, 0)),
+        new THREE.CylinderGeometry(0.035, 0.045, 0.2, 12).translate(0.8, BOILER_Y + BOILER_R + 0.08, 0),
+      ] },
+      { color: C(0x23262b), m: sootBlack, geo: new THREE.SphereGeometry(0.36, 24, 16).scale(0.22, 1, 1).translate(2.05, BOILER_Y, 0) },
+      { color: C(0x9fd8ff), m: { roughness: 0.05, metalness: 0.2 }, geo: new THREE.BoxGeometry(0.42, 0.34, 0.88).translate(0.22, -0.2, 0) },
+      { color: C(0x23262b), m: sootBlack, geo: alongTrain(new THREE.CylinderGeometry(0.08, 0.08, 0.12, 16)).translate(2.12, -0.14, 0) },
+      { color: C(0xfff2b0), m: { emissive: C(0xffd860), emissiveIntensity: 1 }, geo: new THREE.SphereGeometry(0.07, 16, 12).scale(0.4, 1, 1).translate(2.18, -0.14, 0) },
+      { color: C(0xc8161d), m: PAINTED, geos: [
+        new THREE.BoxGeometry(0.08, 0.22, 0.9).translate(2.13, -1.0, 0),
+        new THREE.ExtrudeGeometry(cowcatcher, { depth: 0.8, bevelEnabled: false }).translate(0, 0, -0.4),
+      ] },
+      { color: C(0x23262b), m: STEEL, geos: [
+        ...[0.5, -0.5].map((z) => alongTrain(new THREE.CylinderGeometry(0.09, 0.09, 0.34, 16)).translate(1.6, -0.98, z)),
+        rod([-0.53, -1.02, 0], [-0.2, -1.02, 0], 0.04),
+      ] },
     ]);
     train.named.wheelPts.visible = false;
-    const trainWheels = WHEEL_X.flatMap((x) => [WHEEL_Z, -WHEEL_Z].map((z) => {
-      const w = new THREE.Group();
-      w.position.set(x, TRAIN_BOTTOM + WHEEL_R, z);
-      const red = makeMat(C(0xd61f2c), PAINTED), hub = makeMat(C(0xe0a800), BRASS);
+    // spoked wheels with steel tyres; each driving wheel carries a crank pin for the coupling rod
+    const wheelRed = makeMat(C(0xc8161d), PAINTED), tyre = makeMat(C(0xb9c1cc), STEEL);
+    const trainWheels = WHEELS.flatMap(([x, r]) => [WHEEL_Z, -WHEEL_Z].map((z) => {
+      const w = new THREE.Group(), bars = r === DRIVER_R ? 4 : 3;
+      w.position.set(x, TRAIN_BOTTOM + r, z);
+      w.userData.r = r;
       w.add(
-        solid(wheelDisc(), red),
-        solid(new THREE.BoxGeometry(WHEEL_R * 1.7, 0.05, 0.1), hub), // a spoke bar, so the turning shows
-        solid(new THREE.CylinderGeometry(0.06, 0.06, 0.12, 12).rotateX(Math.PI / 2), hub),
+        solid(new THREE.TorusGeometry(r - 0.035, 0.035, 10, 32), tyre),
+        solid(mergeGeometries(Array.from({ length: bars }, (_, k) => new THREE.BoxGeometry(2 * r - 0.08, 0.04, 0.04).rotateZ((k * Math.PI) / bars))), wheelRed),
+        solid(new THREE.CylinderGeometry(r * 0.3, r * 0.3, 0.1, 16).rotateX(Math.PI / 2), wheelRed),
       );
+      if (r === DRIVER_R) w.add(solid(new THREE.CylinderGeometry(0.035, 0.035, 0.1, 10).rotateX(Math.PI / 2).translate(CRANK, 0, Math.sign(z) * 0.06), tyre));
       train.group.add(w);
       return w;
     }));
-    [-1.62, -0.9].forEach((x, i) => { // presents riding in the wagon
+    const trainRods = [1, -1].map((side) => {
+      const bar = solid(new THREE.BoxGeometry(DRIVER_X[1] - DRIVER_X[0] + 0.12, 0.05, 0.03), tyre);
+      bar.position.z = side * (WHEEL_Z + 0.085);
+      train.group.add(bar);
+      return bar;
+    });
+    // every wheel rolls by its own radius; the coupling rods ride round on the drivers' crank pins
+    function turnWheels(dist) {
+      trainWheels.forEach((w) => { w.rotation.z = -dist / w.userData.r; });
+      const a = -dist / DRIVER_R;
+      trainRods.forEach((bar) => {
+        bar.position.x = (DRIVER_X[0] + DRIVER_X[1]) / 2 + Math.cos(a) * CRANK;
+        bar.position.y = TRAIN_BOTTOM + DRIVER_R + Math.sin(a) * CRANK;
+      });
+    }
+    turnWheels(0);
+    [-1.72, -0.83].forEach((x, i) => { // presents riding in the wagon
       const g = makeGift(GIFT_COLORS[i + 1]);
-      g.scale.setScalar(0.6);
-      g.position.set(x, -0.4 + GIFT.h * 0.3, 0);
+      g.scale.setScalar(0.75);
+      g.position.set(x, WAGON_FLOOR + GIFT.h * 0.375, 0);
       train.group.add(g);
     });
-    // a little Santa riding on the wagon between the presents, facing the camera
+    // a little Santa riding in the wagon between the presents, facing the camera
     const trainSanta = makeSanta();
     trainSanta.scale.setScalar(0.4);
-    trainSanta.position.set(-1.26, -0.4, 0);
+    trainSanta.position.set(-1.275, WAGON_FLOOR, 0);
     trainSanta.rotation.y = -Math.PI / 2;
     train.group.add(trainSanta);
     const track = (() => {
-      const rails = [WHEEL_Z, -WHEEL_Z].map((z) => new THREE.BoxGeometry(40, 0.05, 0.06).translate(0, GROUND_Y + RAIL_TOP - 0.025, z));
+      // steel rails on wooden sleepers, bedded in a strip of gravel
+      const rails = [WHEEL_Z, -WHEEL_Z].map((z) => new THREE.BoxGeometry(40, 0.04, 0.06).translate(0, GROUND_Y + RAIL_TOP - 0.02, z));
       const sleepers = [];
-      for (let x = -20; x <= 20; x += 0.45) sleepers.push(new THREE.BoxGeometry(0.16, 0.04, 1.3).translate(x, GROUND_Y + 0.02, 0));
+      for (let x = -20; x <= 20; x += 0.45) sleepers.push(new THREE.BoxGeometry(0.18, 0.05, 1.3).translate(x, GROUND_Y + 0.035, 0));
+      const gravel = makeMat(C(0x8c857a), MATTE);
       const group = new THREE.Group();
-      group.add(solid(mergeGeometries(rails), makeMat(C(0x8d939c), STEEL)), solid(mergeGeometries(sleepers), makeMat(C(0x6e4320), MATTE)));
+      group.add(
+        solid(mergeGeometries(rails), makeMat(C(0x8d939c), STEEL)),
+        solid(mergeGeometries(sleepers), makeMat(C(0x5e4026), MATTE)),
+        solid(new THREE.BoxGeometry(40, 0.02, 1.7).translate(0, GROUND_Y + 0.01, 0), gravel),
+      );
       group.visible = false;
       scene.add(group);
       return group;
@@ -2261,25 +2529,69 @@
     const envelopeProfile = new THREE.SplineCurve([
       [0.3, -0.45], [0.5, -0.25], [0.85, 0.05], [1.12, 0.45], [1.2, 0.8], [1.1, 1.15], [0.85, 1.42], [0.45, 1.6], [0.01, 1.66],
     ].map(([r, y]) => new THREE.Vector2(r, y))).getPoints(30);
-    const gores = (odd) => Array.from({ length: 4 }, (_, k) => {
-      const g = k * 2 + odd;
-      return new THREE.LatheGeometry(envelopeProfile, 6, (g * Math.PI) / 4, Math.PI / 4);
+    // the envelope is sewn from 16 gores; each one bellies out a little between its seams
+    const GORES = 16, GORE_COLORS = [0xe3262b, 0xffd23f, 0x2a6fd6, 0xff7a14];
+    function goreGeo(k) {
+      const geo = new THREE.LatheGeometry(envelopeProfile, 6, (k / GORES) * Math.PI * 2, (Math.PI * 2) / GORES);
+      const pos = geo.attributes.position, uv = geo.attributes.uv;
+      for (let i = 0; i < pos.count; i++) {
+        const puff = 1 + 0.05 * Math.sin(uv.getX(i) * Math.PI);
+        pos.setXYZ(i, pos.getX(i) * puff, pos.getY(i), pos.getZ(i) * puff);
+      }
+      geo.computeVertexNormals();
+      return geo;
+    }
+    // load tapes run down every seam, from the crown to the mouth
+    const loadTapes = mergeGeometries(Array.from({ length: GORES }, (_, k) => {
+      const a = (k / GORES) * Math.PI * 2;
+      return new THREE.TubeGeometry(new THREE.CatmullRomCurve3(
+        envelopeProfile.map((p) => new THREE.Vector3(Math.sin(a) * p.x * 1.004, p.y, Math.cos(a) * p.x * 1.004))), 40, 0.008, 4, false);
+    }));
+    const nylon = { ...CLOTH, roughness: 0.5, bumpScale: 0.3 };
+    // wicker: canes woven over and under
+    const wickerTex = canvasTexture(128, (g, s) => {
+      g.fillStyle = '#7a5226';
+      g.fillRect(0, 0, s, s);
+      const n = 8, w = s / n;
+      for (let r = 0; r < n; r++) {
+        for (let c = 0; c < n; c++) {
+          const over = (r + c) % 2 === 0;
+          g.fillStyle = over ? '#c89a5a' : '#a67a40';
+          if (over) g.fillRect(c * w + 1, r * w + w * 0.2, w - 2, w * 0.6);
+          else g.fillRect(c * w + w * 0.2, r * w + 1, w * 0.6, w - 2);
+        }
+      }
     });
-    const wicker = { side: THREE.DoubleSide, roughness: 0.9 };
+    wickerTex.wrapS = wickerTex.wrapT = THREE.RepeatWrapping;
+    wickerTex.repeat.set(8, 2);
+    const wicker = new THREE.MeshStandardMaterial({ map: wickerTex, bumpMap: wickerTex, bumpScale: 0.8, roughness: 0.9, side: THREE.DoubleSide });
+    const BASKET_TOP = BALLOON_BOTTOM + 0.42, BASKET_HALF = 0.42 * Math.SQRT1_2, FRAME_Y = -0.66, FRAME_HALF = 0.16;
+    const basketCorners = [[1, 1], [1, -1], [-1, -1], [-1, 1]];
+    // rods round a square of the given half-width at height y
+    const squareOf = (half, y, radius) => basketCorners.map(([sx, sz], i) => {
+      const [nx, nz] = basketCorners[(i + 1) % 4];
+      return rod([sx * half, y, sz * half], [nx * half, y, nz * half], radius);
+    });
     const balloon = buildModel([
-      { share: 0.32, color: C(0xe3262b), m: { ...PAINTED, side: THREE.DoubleSide }, geos: gores(0) },
-      { share: 0.32, color: C(0xffd23f), m: { ...PAINTED, side: THREE.DoubleSide }, geos: gores(1) },
-      { share: 0.2, color: C(0xa0703c), m: wicker, geos: [ // open-topped basket
+      ...GORE_COLORS.map((hex, c) => ({ share: 0.16, color: C(hex), m: nylon, geos: Array.from({ length: GORES / 4 }, (_, k) => goreGeo(k * 4 + c)) })),
+      { share: 0.2, color: C(0xb08650), material: wicker, geos: [ // open-topped basket
         new THREE.CylinderGeometry(0.42, 0.36, 0.42, 4, 1, true).rotateY(Math.PI / 4).translate(0, BALLOON_BOTTOM + 0.21, 0),
         new THREE.CircleGeometry(0.36, 4).rotateX(-Math.PI / 2).rotateY(Math.PI / 4).translate(0, BALLOON_BOTTOM + 0.01, 0),
       ] },
-      { share: 0.04, color: C(0x6e4320), m: wicker, geo: new THREE.CylinderGeometry(0.45, 0.45, 0.06, 4, 1, true).rotateY(Math.PI / 4).translate(0, BALLOON_BOTTOM + 0.42, 0) },
-      { share: 0.07, color: C(0x8a7a66), m: MATTE, geos: [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([sx, sz]) =>
-        rod([sx * 0.21, BALLOON_BOTTOM + 0.42, sz * 0.21], [sx * 0.2, -0.45, sz * 0.2], 0.012)) },
-      { share: 0.05, color: C(0xc9d2e3), m: STEEL, geo: new THREE.CylinderGeometry(0.08, 0.1, 0.12, 16).translate(0, -0.62, 0) }, // burner
+      { share: 0.04, color: C(0x5a3a1e), m: MATTE, geos: squareOf(BASKET_HALF, BASKET_TOP, 0.035) }, // padded leather rim
+      { share: 0.07, color: C(0x8a7a66), m: MATTE, geos: basketCorners.flatMap(([sx, sz]) => [
+        rod([sx * BASKET_HALF, BASKET_TOP, sz * BASKET_HALF], [sx * FRAME_HALF, FRAME_Y, sz * FRAME_HALF], 0.014), // uprights to the burner frame
+        rod([sx * FRAME_HALF, FRAME_Y, sz * FRAME_HALF], [sx * 0.21, -0.46, sz * 0.21], 0.008),                  // cables up to the mouth
+      ]) },
+      { share: 0.05, color: C(0xc9d2e3), m: STEEL, geos: [-0.06, 0.06].map((x) => new THREE.CylinderGeometry(0.045, 0.055, 0.14, 16).translate(x, -0.62, 0)) }, // twin burners
+      // solid-only: load tapes, the skirt round the mouth, the crown cap, the burner frame
+      { color: C(0xf4efe2), m: MATTE, geo: loadTapes },
+      { color: C(0x8c1a1f), m: nylon, geo: new THREE.CylinderGeometry(0.3, 0.25, 0.14, 16, 1, true).translate(0, -0.52, 0) },
+      { color: C(0x8c1a1f), m: nylon, geo: new THREE.CylinderGeometry(0.03, 0.16, 0.05, 16).translate(0, 1.665, 0) },
+      { color: C(0xc9d2e3), m: STEEL, geos: squareOf(FRAME_HALF, FRAME_Y, 0.014) },
     ]);
     const balloonFlame = makeFlame(2.4);
-    balloonFlame.position.set(0, -0.58, 0);
+    balloonFlame.position.set(0, -0.56, 0);
     const balloonLight = new THREE.PointLight(0xffa040, 0, 6);
     balloonLight.position.set(0, -0.3, 0);
     const balloonSanta = makeSanta();
@@ -2288,39 +2600,69 @@
     balloonSanta.rotation.y = -Math.PI / 2; // faces the camera
     balloon.group.add(balloonFlame, balloonLight, balloonSanta);
 
-    // ---------- 20 → birthday cake: two tiers, candles, cherries ----------
-    const CAKE_BOTTOM = -1.45, CAKE_TOP = 0.03;
+    // ---------- 20 → birthday cake on a stand: two iced tiers, chocolate drips, piped cream, sprinkles, cherries, candles ----------
+    const CAKE_BOTTOM = -1.45, CAKE_TOP = 0.03, STAND_TOP = CAKE_BOTTOM + 0.32, TIER_SPLIT = -0.5; // TIER_SPLIT: where the top tier sits on the bottom one
+    const TIER_R = [1.4, 0.92];
     const cakeCandleAt = (i) => {
       const a = (i * Math.PI) / 3 + Math.PI / 6;
-      return [Math.cos(a) * 0.55, Math.sin(a) * 0.55];
+      return [Math.cos(a) * 0.5, Math.sin(a) * 0.5];
     };
     const cakeCandle = (i) => {
       const [x, z] = cakeCandleAt(i);
-      return new THREE.CylinderGeometry(0.05, 0.05, 0.5, 16).translate(x, CAKE_TOP + 0.25, z);
+      return new THREE.CylinderGeometry(0.04, 0.04, 0.5, 16).translate(x, CAKE_TOP + 0.25, z);
     };
+    const ringOf = (n, fn) => Array.from({ length: n }, (_, k) => fn((k / n) * Math.PI * 2, k)); // n things set round in a ring
+    // porcelain cake stand [radius, height]: foot, stem, and a wide plate with a lip
+    const standProfile = [[0, 0], [0.75, 0], [0.78, 0.03], [0.6, 0.07], [0.2, 0.12], [0.16, 0.2], [0.3, 0.26], [1.7, 0.29], [1.75, 0.32], [0, 0.32]]
+      .map(([r, y]) => new THREE.Vector2(r, CAKE_BOTTOM + y));
+    const icing = { roughness: 0.45, clearcoat: 0.15, clearcoatRoughness: 0.6, sheen: 0.6, sheenColor: C(0xffffff), sheenRoughness: 0.5 }; // smooth fondant
+    const tier = (r, y0, y1) => [ // a tier with its top edge rounded off
+      new THREE.CylinderGeometry(r, r, y1 - y0 - 0.04, 64).translate(0, (y0 + y1 - 0.04) / 2, 0),
+      new THREE.CylinderGeometry(r - 0.04, r - 0.04, 0.04, 64).translate(0, y1 - 0.02, 0),
+      new THREE.TorusGeometry(r - 0.04, 0.04, 10, 64).rotateX(Math.PI / 2).translate(0, y1 - 0.04, 0),
+    ];
+    // a dollop of piped cream
+    const dollop = (x, y, z, s = 1) => new THREE.SphereGeometry(0.075 * s, 12, 8).scale(1, 0.85, 1).translate(x, y, z);
+    const sprinkles = (seed) => mergeGeometries(Array.from({ length: 24 }, (_, k) => { // scattered on the ledge of the bottom tier
+      const a = seed + k * 2.4 + rand() * 0.5, r = 1.0 + rand() * 0.22;
+      return new THREE.CapsuleGeometry(0.012, 0.045, 3, 6).rotateZ(Math.PI / 2).rotateY(rand() * Math.PI).translate(Math.cos(a) * r, TIER_SPLIT + 0.012, Math.sin(a) * r);
+    }));
+    const candleWick = (i) => {
+      const [x, z] = cakeCandleAt(i);
+      return new THREE.CylinderGeometry(0.006, 0.006, 0.05, 6).translate(x, CAKE_TOP + 0.52, z);
+    };
+    const chocolate = { roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.1 };
     const cake = buildModel([
-      { share: 0.1, color: C(0xf4f4f4), m: { roughness: 0.2 }, geo: new THREE.CylinderGeometry(1.75, 1.7, 0.08, 64).translate(0, CAKE_BOTTOM + 0.04, 0) }, // plate
-      { share: 0.36, color: C(0xf7c6d9), m: { roughness: 0.7 }, geo: new THREE.CylinderGeometry(1.45, 1.45, 0.8, 64).translate(0, -0.97, 0) },
-      { share: 0.24, color: C(0xfff6e8), m: { roughness: 0.7 }, geo: new THREE.CylinderGeometry(0.95, 0.95, 0.6, 64).translate(0, CAKE_TOP - 0.3, 0) },
-      { share: 0.08, color: C(0xffffff), m: { roughness: 0.4 }, geos: [ // icing ring and drips round the bottom tier
-        new THREE.TorusGeometry(1.45, 0.08, 12, 64).rotateX(Math.PI / 2).translate(0, -0.57, 0),
-        ...Array.from({ length: 20 }, (_, k) => {
-          const a = (k / 20) * Math.PI * 2;
-          return new THREE.CapsuleGeometry(0.06, 0.08 + (k % 3) * 0.05, 4, 8).translate(Math.cos(a) * 1.46, -0.7, Math.sin(a) * 1.46);
-        }),
+      { share: 0.12, color: C(0xf7f7f4), m: { roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05, side: THREE.DoubleSide }, geo: new THREE.LatheGeometry(standProfile, 64) },
+      { share: 0.34, color: C(0xf7c6d9), m: icing, geos: tier(TIER_R[0], STAND_TOP, TIER_SPLIT) },
+      { share: 0.22, color: C(0xfff6e8), m: icing, geos: tier(TIER_R[1], TIER_SPLIT, CAKE_TOP) },
+      { share: 0.1, color: C(0x4a2412), m: chocolate, geos: [ // chocolate poured over the top tier, running down its side
+        new THREE.CylinderGeometry(TIER_R[1] - 0.03, TIER_R[1] - 0.03, 0.02, 64).translate(0, CAKE_TOP + 0.005, 0),
+        new THREE.TorusGeometry(TIER_R[1] - 0.03, 0.045, 10, 64).rotateX(Math.PI / 2).translate(0, CAKE_TOP - 0.03, 0),
+        mergeGeometries(ringOf(18, (a, k) => {
+          const len = 0.08 + ((k * 7) % 5) * 0.05;
+          return new THREE.CapsuleGeometry(0.04, len, 4, 8).translate(Math.cos(a) * (TIER_R[1] + 0.005), CAKE_TOP - 0.05 - len / 2, Math.sin(a) * (TIER_R[1] + 0.005));
+        })),
       ] },
-      { share: 0.05, color: C(0xff6fa8), m: { roughness: 0.4 }, geo: new THREE.TorusGeometry(0.95, 0.07, 12, 64).rotateX(Math.PI / 2).translate(0, CAKE_TOP, 0) },
-      { share: 0.05, color: C(0x4fb8ff), m: { roughness: 0.5 }, geos: [0, 2, 4].map(cakeCandle) },
-      { share: 0.05, color: C(0xffd23f), m: { roughness: 0.5 }, geos: [1, 3, 5].map(cakeCandle) },
-      { share: 0.07, color: C(0xc8102e), m: { roughness: 0.15, clearcoat: 1 }, geos: Array.from({ length: 8 }, (_, k) => {
-        const a = (k / 8) * Math.PI * 2;
-        return new THREE.SphereGeometry(0.08, 14, 10).translate(Math.cos(a) * 0.8, CAKE_TOP + 0.08, Math.sin(a) * 0.8);
-      }) },
+      { share: 0.08, color: C(0xfffdf5), m: { roughness: 0.6 }, geos: [ // piped cream: round the foot of each tier, and under the cherries
+        mergeGeometries(ringOf(40, (a) => dollop(Math.cos(a) * (TIER_R[0] + 0.02), STAND_TOP + 0.05, Math.sin(a) * (TIER_R[0] + 0.02)))),
+        mergeGeometries(ringOf(28, (a) => dollop(Math.cos(a) * (TIER_R[1] + 0.03), TIER_SPLIT + 0.05, Math.sin(a) * (TIER_R[1] + 0.03)))),
+        mergeGeometries(ringOf(8, (a) => dollop(Math.cos(a) * 0.74, CAKE_TOP + 0.05, Math.sin(a) * 0.74, 1.2))),
+      ] },
+      { share: 0.035, color: C(0x4fb8ff), material: new THREE.MeshStandardMaterial({ map: spiralTexture('#4fb8ff', '#ffffff', 4), roughness: 0.5 }), geos: [0, 2, 4].map(cakeCandle) },
+      { share: 0.035, color: C(0xffd23f), material: new THREE.MeshStandardMaterial({ map: spiralTexture('#ffd23f', '#ffffff', 4), roughness: 0.5 }), geos: [1, 3, 5].map(cakeCandle) },
+      { share: 0.07, color: C(0xc8102e), m: { roughness: 0.12, clearcoat: 1 }, geos: ringOf(8, (a) => // a glossy cherry on each dollop
+        new THREE.SphereGeometry(0.075, 16, 12).translate(Math.cos(a) * 0.74, CAKE_TOP + 0.17, Math.sin(a) * 0.74)) },
+      // solid-only: cherry stalks, candle wicks, sprinkles in three colours
+      { color: C(0x4a7a2a), m: MATTE, geos: ringOf(8, (a) =>
+        rod([Math.cos(a) * 0.74, CAKE_TOP + 0.23, Math.sin(a) * 0.74], [Math.cos(a + 0.12) * 0.8, CAKE_TOP + 0.36, Math.sin(a + 0.12) * 0.8], 0.008)) },
+      { color: C(0x222222), m: MATTE, geo: mergeGeometries([0, 1, 2, 3, 4, 5].map(candleWick)) },
+      ...[0xff3d7f, 0x35c46a, 0x2fb4ff].map((hex, i) => ({ color: C(hex), m: { roughness: 0.4 }, geo: sprinkles(i * 0.8) })),
     ]);
     const cakeFlames = Array.from({ length: 6 }, (_, i) => {
       const [x, z] = cakeCandleAt(i);
       const f = makeFlame(0.9);
-      f.position.set(x, CAKE_TOP + 0.53, z);
+      f.position.set(x, CAKE_TOP + 0.52, z);
       cake.group.add(f);
       return f;
     });
@@ -3032,7 +3374,7 @@
             this.round = round;
             this.swished = this.hit = this.cheered = this.landed = false;
           }
-          const BACK = 0.7, THROUGH = -1.15, HIT = 1.39;
+          const BACK = 0.7, THROUGH = -1.15, HIT = 1.37; // HIT: the moment the blade's edge reaches the ball
           let a = 0;
           if (c < 0.9) a = BACK * easeInOut(c / 0.9);
           else if (c < 1.2) a = BACK;
@@ -3064,7 +3406,7 @@
       11: {
         digit: buildNumber(11), model: candles, restY: GROUND_Y - CANDLES_BOTTOM,
         reset() {
-          candleFlames.forEach((f) => { f.visible = false; });
+          candleFlames.forEach((f, i) => { f.visible = false; glowCandle(i, false); });
           candleLight.intensity = 0;
         },
         enter() {
@@ -3076,6 +3418,7 @@
         update(dt, t) {
           watcher.update(dt);
           while (this.lit < candleFlames.length && t > 1.5 + this.lit * 1.2) {
+            glowCandle(this.lit, true); // the wax lights up from within
             candleFlames[this.lit++].visible = true;
             sfx.match();
             if (this.lit === candleFlames.length) {
@@ -3393,7 +3736,7 @@
           this.dist += this.speed * dt;
           if (this.x > 9) this.x = -9; // off one side, back in from the other
           stage.position.x = this.x;
-          trainWheels.forEach((w) => { w.rotation.z = -this.dist / WHEEL_R; });
+          turnWheels(this.dist);
           // a puff of steam at every chuff, quicker as it speeds up
           if (t > this.nextChuff) {
             this.nextChuff = t + (go ? Math.max(0.2, 0.6 - this.speed * 0.3) : 0.8);
