@@ -3752,13 +3752,14 @@
     })();
 
     // square → a wrapped present; the lid (with the bow) pops off
-    const GIFT = { roughness: 0.4, clearcoat: 0.5, clearcoatRoughness: 0.3 }, RIBBON = { roughness: 0.35, metalness: 0.3 };
+    // (GIFT is taken by number 5's crane, hence GIFT_WRAP)
+    const GIFT_WRAP = { roughness: 0.4, clearcoat: 0.5, clearcoatRoughness: 0.3 }, GIFT_RIBBON = { roughness: 0.35, metalness: 0.3 };
     const giftBox = buildModel([
-      { share: 0.45, color: C(0xe23b4a), m: GIFT, geo: new RoundedBoxGeometry(2.2, 1.9, 1.6, 3, 0.05).translate(0, -0.25, 0) },
-      { share: 0.1, color: C(0xffd23f), m: RIBBON, geos: [new THREE.BoxGeometry(0.36, 1.92, 1.62), new THREE.BoxGeometry(2.22, 1.92, 0.36)].map((g) => g.translate(0, -0.25, 0)) },
-      { share: 0.2, color: C(0xe23b4a), m: GIFT, name: 'lid', geo: new RoundedBoxGeometry(2.36, 0.4, 1.76, 3, 0.05).translate(0, 0.9, 0) },
-      { share: 0.08, color: C(0xffd23f), m: RIBBON, name: 'lid', geos: [new THREE.BoxGeometry(0.37, 0.42, 1.78), new THREE.BoxGeometry(2.38, 0.42, 0.37)].map((g) => g.translate(0, 0.9, 0)) },
-      { share: 0.17, color: C(0xffd23f), m: RIBBON, name: 'lid', geos: [ // the bow
+      { share: 0.45, color: C(0xe23b4a), m: GIFT_WRAP, geo: new RoundedBoxGeometry(2.2, 1.9, 1.6, 3, 0.05).translate(0, -0.25, 0) },
+      { share: 0.1, color: C(0xffd23f), m: GIFT_RIBBON, geos: [new THREE.BoxGeometry(0.36, 1.92, 1.62), new THREE.BoxGeometry(2.22, 1.92, 0.36)].map((g) => g.translate(0, -0.25, 0)) },
+      { share: 0.2, color: C(0xe23b4a), m: GIFT_WRAP, name: 'lid', geo: new RoundedBoxGeometry(2.36, 0.4, 1.76, 3, 0.05).translate(0, 0.9, 0) },
+      { share: 0.08, color: C(0xffd23f), m: GIFT_RIBBON, name: 'lid', geos: [new THREE.BoxGeometry(0.37, 0.42, 1.78), new THREE.BoxGeometry(2.38, 0.42, 0.37)].map((g) => g.translate(0, 0.9, 0)) },
+      { share: 0.17, color: C(0xffd23f), m: GIFT_RIBBON, name: 'lid', geos: [ // the bow
         ...[-1, 1].map((s) => new THREE.TorusGeometry(0.28, 0.08, 12, 32).rotateZ(s * 0.6).translate(s * 0.28, 1.36, 0)),
         new THREE.SphereGeometry(0.14, 16, 12).translate(0, 1.18, 0),
       ] },
