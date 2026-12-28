@@ -37,7 +37,18 @@
     #picker button:hover, #shapes button:hover, #mute:hover, #homeBtn:hover { background: #1e2a48; }
     #picker button.active, #shapes button.active { background: #ffd23f; border-color: #ffd23f; color: #0b0f1a; }
     #homeBtn { position: fixed; top: 16px; left: 16px; z-index: 2; font-size: 20px; }
-    /* body class = the screen shown: home | numbers | shapes */
+    /* counting game: 1 / 2 / 3 to tap, only shown when the browser can't listen */
+    #countPick {
+      position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+      display: none; justify-content: center; gap: 16px; z-index: 2;
+    }
+    body.counting #countPick.show { display: flex; }
+    #countPick button {
+      width: 72px; height: 72px; border-radius: 50%; border: 3px solid #4fd1ff; cursor: pointer;
+      background: #141b2e; color: #fff; font: 800 32px system-ui, sans-serif; padding: 0;
+    }
+    #countPick button:hover { background: #1e2a48; }
+    /* body class = the screen shown: home | numbers | shapes | counting */
     body:not(.numbers) #picker, body:not(.shapes) #shapes, body.home #status, body.home #homeBtn { display: none; }
     #home {
       position: fixed; inset: 0; z-index: 5; display: none; flex-direction: column; align-items: center; justify-content: center;
@@ -110,11 +121,15 @@
     <button data-shape="hexagon"><svg viewBox="0 0 24 24"><polygon points="12,2 20.7,7 20.7,17 12,22 3.3,17 3.3,7" /></svg>Hexagon</button>
     <button data-shape="star"><svg viewBox="0 0 24 24"><polygon points="12,2 14.6,8.6 21.5,8.9 16.1,13.3 17.9,20.1 12,16.2 6.1,20.1 7.9,13.3 2.5,8.9 9.4,8.6" /></svg>Star</button>
   </div>
+  <div id="countPick">
+    <button data-count="1">1</button><button data-count="2">2</button><button data-count="3">3</button>
+  </div>
   <div id="home">
     <h1>What shall we draw? ✏️</h1>
     <div class="games">
       <button data-mode="numbers"><span>🔢</span>Numbers</button>
       <button data-mode="shapes"><span>🔷</span>Shapes</button>
+      <button data-mode="counting"><span>👢</span>Counting</button>
     </div>
   </div>
 
@@ -2618,6 +2633,42 @@
     particles.frustumCulled = false;
     stage.add(particles);
 
+    // ---------- counting game: shiny rain boots that drop onto the grass (one, then two, then three) ----------
+    const BOOT_COLOURS = [0xe63946, 0xffc93c, 0x2f80ed];
+    const BOOT_SPACING = 1.75;
+    const bootSole = new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: 0.8 });
+    const bootInside = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 1 });
+    const bootBand = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 });
+    // a welly standing on the ground (y = 0 is the bottom of the sole), toe towards +x
+    function makeBoot(colour) {
+      const rubber = new THREE.MeshPhysicalMaterial({ color: colour, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.15 });
+      const boot = new THREE.Group();
+      const part = (geo, m, pos, scale = [1, 1, 1]) => {
+        const mesh = new THREE.Mesh(geo, m);
+        mesh.position.set(...pos);
+        mesh.scale.set(...scale);
+        mesh.castShadow = true;
+        boot.add(mesh);
+      };
+      part(new RoundedBoxGeometry(1.3, 0.14, 0.64, 3, 0.05), bootSole, [0.24, 0.07, 0]);             // sole
+      part(new THREE.SphereGeometry(0.34, 28, 18), rubber, [0.36, 0.3, 0], [1.55, 0.85, 0.92]);     // toe
+      part(new THREE.CylinderGeometry(0.33, 0.31, 1.15, 32), rubber, [0, 0.715, 0]);                // leg
+      part(new THREE.CylinderGeometry(0.338, 0.338, 0.09, 32), bootBand, [0, 1.1, 0]);              // white stripe
+      part(new THREE.TorusGeometry(0.33, 0.04, 10, 32).rotateX(Math.PI / 2), rubber, [0, 1.29, 0]); // rim
+      part(new THREE.CircleGeometry(0.3, 32).rotateX(-Math.PI / 2), bootInside, [0, 1.295, 0]);     // the opening
+      boot.rotation.y = -0.5; // toe turned a little towards the camera
+      return boot;
+    }
+    const bootGroup = new THREE.Group();
+    bootGroup.position.y = GROUND_Y;
+    bootGroup.visible = false;
+    const bootList = BOOT_COLOURS.map((c) => {
+      const b = makeBoot(c);
+      bootGroup.add(b);
+      return b;
+    });
+    scene.add(bootGroup);
+
     // ---------- game state ----------
     const HOLD = 1.4, WRONG = 1.5, MORPH = 3.0, SETTLE = 0.7;
     let current = null;   // active SHAPES entry
@@ -4043,7 +4094,7 @@
         s.model.group.visible = false;
         s.reset?.();
       }
-      for (const o of [particles, kidGroup, soundGroup, santa, snowfall, golfBall, golf.pivot, confetti.points]) o.visible = false;
+      for (const o of [particles, kidGroup, soundGroup, santa, snowfall, golfBall, golf.pivot, confetti.points, bootGroup]) o.visible = false;
       resetFigure(santa);
       stage.position.set(0, 0, 0);
       stage.rotation.set(0, 0, 0);
@@ -4393,14 +4444,19 @@
     let startTimer = 0;
     let shownNote = '';
     let lastHeard = '';
+    // waiting for a spoken number: a drawn number to name (ask) or boots to count (boots)
+    const asking = () => phase === 'ask' || phase === 'boots';
+    const countPick = document.getElementById('countPick');
     function syncMic() {
-      const asking = phase === 'ask';
-      micBtn.classList.toggle('show', asking && !!Recognition);
-      micBtn.classList.toggle('on', asking && listening);
+      const on = asking();
+      micBtn.classList.toggle('show', on && !!Recognition);
+      micBtn.classList.toggle('on', on && listening);
+      // counting game: 1 / 2 / 3 buttons when listening can't work
+      countPick.classList.toggle('show', phase === 'boots' && (!Recognition || !!micProblem));
       // say what the mic is doing, so it is plain on any device whether it is hearing anything
       let note = '';
-      if (asking && micProblem) note = micProblem;
-      else if (asking && Recognition && !quiz.talking) {
+      if (on && micProblem) note = micProblem;
+      else if (on && Recognition && !quiz.talking) {
         note = listening ? (lastHeard ? `I heard: “${lastHeard}”` : 'Listening… say the number!')
           : rec ? 'Starting the microphone…' : 'Tap 🎤 and say the number';
       }
@@ -4408,7 +4464,7 @@
     }
 
     function listen() {
-      if (!micOk || rec || quiz.talking || phase !== 'ask') return;
+      if (!micOk || rec || quiz.talking || !asking()) return;
       try {
         const r = rec = new Recognition();
         r.lang = recLang;
@@ -4421,7 +4477,7 @@
           micProblem = '';
         };
         r.onresult = (e) => {
-          if (rec !== r || phase !== 'ask') return;
+          if (rec !== r || !asking()) return;
           micFails = 0;
           clearTimeout(settleTimer);
           for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -4476,7 +4532,7 @@
     // Tapping the mic button (re)starts listening from inside a tap, which iPad Safari can insist on,
     // and is the way to retry after the mic was blocked or failed.
     micBtn.addEventListener('click', () => {
-      if (phase !== 'ask' || !Recognition || (rec && listening)) return;
+      if (!asking() || !Recognition || (rec && listening)) return;
       sayId++; // drop whatever was waiting for the current sentence to finish
       window.speechSynthesis?.cancel();
       quiz.talking = false;
@@ -4511,6 +4567,7 @@
 
     // n: the number answered, or 0 for something said that wasn't a number
     function answer(n) {
+      if (phase === 'boots') return answerBoots(n);
       if (phase !== 'ask') return;
       const { digit } = quiz;
       if (!n) {
@@ -4545,6 +4602,127 @@
     function markPicked() {
       document.querySelectorAll('#picker button').forEach((b) => b.classList.toggle('active', +b.dataset.digit === activeDigit));
       document.querySelectorAll('#shapes button').forEach((b) => b.classList.toggle('active', b.dataset.shape === activeShape?.name));
+    }
+
+    // ---------- counting game: boots drop onto the grass, one more each stage; saying how many moves on ----------
+    // bootsIn (boots drop, one by one) -> boots (asked "how many?", listening) -> bootsYes (cheer, next stage)
+    // or, on a wrong number, bootsWait (oops) -> bootsAgain (each boot hops as it is counted out loud) -> boots again.
+    // After the last stage: bootsDone.
+    const BOOT_STAGES = 3;
+    const BOOT_DROP = 0.7, BOOT_FALL = 0.6, BOOT_HOP = 0.9; // seconds: between two drops, one fall, between counted hops
+    const boots = { stage: 0, ready: false };
+    const bootWord = (n) => `${n} ${n === 1 ? 'boot' : 'boots'}`;
+    const askBoots = (text = `${KID_NAME}, how many boots can you see?`) => {
+      status('How many boots? 🤔');
+      ask(text);
+    };
+
+    function startBoots(n) {
+      clearStage();
+      current = null;
+      homeCamera();
+      flagWrong(false);
+      boots.stage = n;
+      boots.ready = false;
+      bootGroup.visible = true;
+      bootGroup.scale.setScalar(Math.min(1, camera.aspect)); // narrow screens get smaller boots, so three still fit
+      bootList.forEach((b, i) => {
+        b.visible = i < n;
+        b.position.set((i - (n - 1) / 2) * BOOT_SPACING, 99, 0); // up out of sight until it drops
+        b.rotation.z = 0;
+        b.userData.landed = false;
+      });
+      quiz = { digit: n, asked: 0, talking: false };
+      phase = 'bootsIn';
+      phaseTime = 0;
+      status(n === 1 ? 'Look! 👀' : 'More boots! 👀');
+    }
+
+    function updateBoots(t) {
+      const n = boots.stage, shown = bootList.slice(0, n);
+      if (phase === 'bootsIn') {
+        shown.forEach((b, i) => {
+          const k = clamp((t - 0.3 - i * BOOT_DROP) / BOOT_FALL, 0, 1);
+          b.position.y = k > 0 ? 7 * (1 - easeOutBounce(k)) : 99; // out of sight until its turn
+          if (k > 0.36 && !b.userData.landed) {
+            b.userData.landed = true;
+            sfx.thud();
+          }
+        });
+        if (t > 0.3 + (n - 1) * BOOT_DROP + BOOT_FALL + 0.4) {
+          phase = 'boots';
+          phaseTime = 0;
+          askBoots();
+        }
+      } else if (phase === 'boots') {
+        // waiting for the answer: the boots wiggle a little
+        shown.forEach((b, i) => { b.rotation.z = Math.sin(t * 3 + i * 1.3) * 0.05; });
+        if (!quiz.talking && t - quiz.asked > 15) askBoots();
+      } else if (phase === 'bootsAgain') {
+        // counting together: each boot hops as its number is said
+        shown.forEach((b, i) => {
+          const k = clamp((t - 0.3 - i * BOOT_HOP) / 0.4, 0, 1);
+          b.position.y = Math.sin(Math.PI * k) * 0.6;
+          if (k > 0 && !b.userData.counted) {
+            b.userData.counted = true;
+            sfx.pop(i * 2);
+            say(`${i + 1}!`);
+            status(`Let's count! ${Array.from({ length: i + 1 }, (_, j) => j + 1).join('… ')}`);
+          }
+        });
+        if (t > 0.3 + (n - 1) * BOOT_HOP + 1.5) {
+          phase = 'boots';
+          phaseTime = 0;
+          askBoots(`So, ${KID_NAME}, how many boots are there?`);
+        }
+      } else if (phase === 'bootsYes' || phase === 'bootsDone') {
+        // happy hops, all together, dying down
+        shown.forEach((b, i) => { b.position.y = Math.abs(Math.sin(t * 6 + i * 0.6)) * 0.35 * Math.max(0, 1 - t / 2.5); });
+        if (phase === 'bootsYes' && boots.ready && t > 2) startBoots(n + 1);
+      }
+    }
+
+    // n: the number answered, or 0 for something said that wasn't a number
+    function answerBoots(n) {
+      const count = boots.stage;
+      if (!n) {
+        status('Say the number! 🤔');
+        ask('Tell me the number. How many boots?');
+        return;
+      }
+      stopListening();
+      phaseTime = 0;
+      bootList.forEach((b) => { b.position.y = 0; b.rotation.z = 0; });
+      if (n === count) {
+        flagWrong(false);
+        sfx.chime();
+        sfx.clap();
+        confetti.burst(new THREE.Vector3(0, GROUND_Y + 1.2, 0));
+        boots.ready = false;
+        if (count < BOOT_STAGES) {
+          phase = 'bootsYes';
+          status(`Yes! ${bootWord(count)}! 🎉`);
+          say(`Yes! ${bootWord(count)}! Well done, ${KID_NAME}!`, () => { boots.ready = true; });
+        } else {
+          phase = 'bootsDone';
+          status('All the boots counted! 🏆');
+          say(`Yes! ${bootWord(count)}! You counted all the boots, ${KID_NAME}! Well done!`, () => {
+            if (phase === 'bootsDone') status('Tap 🏠 to play again');
+          });
+        }
+        return;
+      }
+      // wrong: no moving on. Count the boots together, then the same question again
+      phase = 'bootsWait';
+      sfx.oops();
+      flagWrong(true);
+      status(`❌ Not ${n}! Let's count together.`);
+      say(`Oops, not ${n}. Let's count them together!`, () => {
+        if (phase !== 'bootsWait') return;
+        bootList.forEach((b) => { b.userData.counted = false; });
+        phase = 'bootsAgain';
+        phaseTime = 0;
+      });
     }
 
     // lay out the dots of a number (or, with shape, of a shape), ready to be joined
@@ -4637,12 +4815,20 @@
     document.querySelectorAll('#shapes button').forEach((b) => {
       b.addEventListener('click', () => selectShape(POLYGONS[b.dataset.shape]));
     });
+    document.querySelectorAll('#countPick button').forEach((b) => {
+      b.addEventListener('click', () => { if (phase === 'boots') answer(+b.dataset.count); });
+    });
 
     // ---------- home page: pick the numbers game or the shapes game; 🏠 comes back here ----------
-    const setScreen = (name) => { document.body.className = name; }; // home | numbers | shapes
+    const setScreen = (name) => { document.body.className = name; }; // home | numbers | shapes | counting
     function openGame(name) {
       setScreen(name);
       sfx.click(); // the first tap also wakes up the sound
+      if (name === 'counting') {
+        status("Let's count! 👢");
+        say(`Let's count boots, ${KID_NAME}! Look carefully.`, () => { if (phase === 'idle') startBoots(1); });
+        return;
+      }
       const numbers = name === 'numbers';
       status(numbers ? 'Pick a number below 👇' : 'Pick a shape below 👇');
       say(numbers ? `Let's draw numbers, ${KID_NAME}! Pick a number.` : `Let's draw shapes, ${KID_NAME}! Pick a shape.`);
@@ -4774,6 +4960,8 @@
         // the shape keeps breathing while its sides are traced over and counted, one by one
         current.digit.group.scale.setScalar(1 + Math.sin(phaseTime * 3) * 0.03);
         updateCounting(phaseTime);
+      } else if (phase.startsWith('boots')) {
+        updateBoots(phaseTime);
       }
 
       syncMic();
