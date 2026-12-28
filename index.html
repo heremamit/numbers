@@ -37,15 +37,15 @@
     #picker button:hover, #shapes button:hover, #mute:hover, #homeBtn:hover { background: #1e2a48; }
     #picker button.active, #shapes button.active { background: #ffd23f; border-color: #ffd23f; color: #0b0f1a; }
     #homeBtn { position: fixed; top: 16px; left: 16px; z-index: 2; font-size: 20px; }
-    /* counting game: 1 / 2 / 3 to tap, only shown when the browser can't listen */
+    /* counting game: 1–10 to tap, only shown when the browser can't listen (one row, wrapping on narrow screens) */
     #countPick {
       position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
-      display: none; justify-content: center; gap: 16px; z-index: 2;
+      display: none; flex-wrap: wrap; justify-content: center; gap: min(8px, 1.2vw); z-index: 2; width: min(640px, 96vw);
     }
     body.counting #countPick.show { display: flex; }
     #countPick button {
-      width: 72px; height: 72px; border-radius: 50%; border: 3px solid #4fd1ff; cursor: pointer;
-      background: #141b2e; color: #fff; font: 800 32px system-ui, sans-serif; padding: 0;
+      width: min(56px, 8.4vw); height: min(56px, 8.4vw); border-radius: 50%; border: 3px solid #4fd1ff; cursor: pointer;
+      background: #141b2e; color: #fff; font: 800 min(26px, 4.2vw) system-ui, sans-serif; padding: 0;
     }
     #countPick button:hover { background: #1e2a48; }
     /* body class = the screen shown: home | numbers | shapes | counting */
@@ -122,7 +122,8 @@
     <button data-shape="star"><svg viewBox="0 0 24 24"><polygon points="12,2 14.6,8.6 21.5,8.9 16.1,13.3 17.9,20.1 12,16.2 6.1,20.1 7.9,13.3 2.5,8.9 9.4,8.6" /></svg>Star</button>
   </div>
   <div id="countPick">
-    <button data-count="1">1</button><button data-count="2">2</button><button data-count="3">3</button>
+    <button data-count="1">1</button><button data-count="2">2</button><button data-count="3">3</button><button data-count="4">4</button><button data-count="5">5</button>
+    <button data-count="6">6</button><button data-count="7">7</button><button data-count="8">8</button><button data-count="9">9</button><button data-count="10">10</button>
   </div>
   <div id="home">
     <h1>What shall we draw? ✏️</h1>
@@ -2637,12 +2638,17 @@
     particles.frustumCulled = false;
     stage.add(particles);
 
-    // ---------- counting game: rubber wellies that drop onto the grass (one, then two, then three) ----------
+    // ---------- counting game: rubber wellies that drop onto the grass (one, then two, … up to ten) ----------
     // About life size (1 unit ≈ 1 m, like Santa). Each boot stands on the ground (y = 0 is the bottom of the tread),
     // toe towards +x, the leg centred on x = 0, the top of the leg at BOOT_TOP.
-    const BOOT_COLOURS = [0x9e1b1b, 0xc9921c, 0x1f2d52]; // deep red, mustard, navy
-    const BOOT_POSES = [{ yaw: -0.5, dz: 0 }, { yaw: -0.78, dz: 0.3 }, { yaw: -0.3, dz: -0.22 }]; // so no two stand alike
-    const BOOT_SPACING = 1.75;
+    const BOOT_COLOURS = [ // deep red, mustard, navy, olive, forest green, black, plum, brown, grey, teal
+      0x9e1b1b, 0xc9921c, 0x1f2d52, 0x5b6b2e, 0x1f4a2c, 0x1b1b1d, 0x5a2346, 0x6b4426, 0x6e7378, 0x1d5b5e,
+    ];
+    const BOOT_POSES = [ // so no two stand alike
+      { yaw: -0.5, dz: 0 }, { yaw: -0.78, dz: 0.3 }, { yaw: -0.3, dz: -0.22 }, { yaw: -0.62, dz: 0.12 }, { yaw: -0.4, dz: -0.1 },
+      { yaw: -0.7, dz: -0.25 }, { yaw: -0.35, dz: 0.22 }, { yaw: -0.55, dz: -0.05 }, { yaw: -0.82, dz: 0.15 }, { yaw: -0.45, dz: 0.28 },
+    ];
+    const BOOT_SPACING = 1.6, BOOT_ROW = 5, BOOT_BACK_Z = -2.6; // up to five in a row; from six, a second row in front
     const BOOT_BASE = 0.12, BOOT_TOP = 1.3;
 
     // a smooth curve through [y, value] pairs (monotone cubic, so no wobbles between them), read as value(y)
@@ -4750,7 +4756,7 @@
     // bootsIn (boots drop, one by one) -> boots (asked "how many?", listening) -> bootsYes (cheer, next stage)
     // or, on a wrong number, bootsWait (oops) -> bootsAgain (each boot hops as it is counted out loud) -> boots again.
     // After the last stage: bootsDone.
-    const BOOT_STAGES = 3;
+    const BOOT_STAGES = 10;
     const BOOT_DROP = 0.7, BOOT_HOP = 0.9; // seconds: between two drops, between counted hops
     // a real drop: let go from DROP_H, falls under gravity, one small rubbery bounce, then a tip-and-settle wobble
     const DROP_H = 4.5, GRAVITY = 9.8, BOUNCE = 0.25, DROP_TILT = 0.12;
@@ -4784,10 +4790,23 @@
       boots.stage = n;
       boots.ready = false;
       bootGroup.visible = true;
-      bootGroup.scale.setScalar(Math.min(1, camera.aspect)); // narrow screens get smaller boots, so three still fit
+      // shrink the boots when their widest row would not fit the screen (narrow screens); two rows a little smaller
+      const seen = 2 * CAM_R * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camera.aspect; // width in view at the boots
+      const rowWidth = (Math.min(n, BOOT_ROW) - 1) * BOOT_SPACING + 1.4; // 1.4: one boot, toe to heel
+      bootGroup.scale.setScalar(Math.min(1, (seen * 0.92) / rowWidth) * (n > BOOT_ROW ? 0.9 : 1));
+      // rows of up to five, like a ten-frame: up to five boots stand in one row; from six the first five stand
+      // further back and the rest in front. Rows are centred; the back row moves half a step sideways when
+      // that keeps the front boots from hiding it. Boots drop (and are counted) back row first, left to right.
+      const two = n > BOOT_ROW, rows = two ? [BOOT_ROW, n - BOOT_ROW] : [n];
+      const shift = two && rows[0] % 2 === rows[1] % 2 ? BOOT_SPACING / 2 : 0;
+      const spot = (i) => {
+        const r = two && i >= BOOT_ROW ? 1 : 0, j = r ? i - BOOT_ROW : i, m = rows[r];
+        return { x: (j - (m - 1) / 2) * BOOT_SPACING + (two && !r ? shift : 0), z: two && !r ? BOOT_BACK_Z : 0 };
+      };
       bootList.forEach((b, i) => {
         b.visible = i < n;
-        b.position.set((i - (n - 1) / 2) * BOOT_SPACING, 99, BOOT_POSES[i].dz); // up out of sight until it drops
+        const { x, z } = spot(i);
+        b.position.set(x, 99, z + BOOT_POSES[i].dz); // up out of sight until it drops
         b.rotation.set(0, BOOT_POSES[i].yaw, 0); // toe turned towards the camera, each boot a bit differently
         b.userData.hits = 0;
       });
@@ -4800,8 +4819,9 @@
     function updateBoots(t) {
       const n = boots.stage, shown = bootList.slice(0, n);
       if (phase === 'bootsIn') {
-        shown.forEach((b, i) => bootDrop(b, t - 0.3 - i * BOOT_DROP));
-        if (t > 0.3 + (n - 1) * BOOT_DROP + BOOT_FALL + 0.3) {
+        const gap = Math.min(BOOT_DROP, 4 / n); // more boots, quicker drops: ten land in about four seconds
+        shown.forEach((b, i) => bootDrop(b, t - 0.3 - i * gap));
+        if (t > 0.3 + (n - 1) * gap + BOOT_FALL + 0.3) {
           shown.forEach((b) => { b.position.y = 0; b.rotation.z = 0; });
           phase = 'boots';
           phaseTime = 0;
