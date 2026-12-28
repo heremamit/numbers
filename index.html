@@ -493,6 +493,10 @@
         o.stop(t0 + dur + 0.05);
       },
       peep: (at = 0) => tone({ f: 2600, f2: 3400, dur: 0.08, gain: 0.06, at }), // a duckling
+      plonk(soft = 1) { // a rubber boot landing on grass: dull and short
+        tone({ f: 85, f2: 50, dur: 0.16, gain: 0.32 * soft });
+        noise({ f: 260, dur: 0.07, gain: 0.1 * soft });
+      },
     };
     const rawLoops = {
       rumble: () => startLoop((ctx, out) => {
@@ -2633,30 +2637,168 @@
     particles.frustumCulled = false;
     stage.add(particles);
 
-    // ---------- counting game: shiny rain boots that drop onto the grass (one, then two, then three) ----------
-    const BOOT_COLOURS = [0xe63946, 0xffc93c, 0x2f80ed];
+    // ---------- counting game: rubber wellies that drop onto the grass (one, then two, then three) ----------
+    // About life size (1 unit ≈ 1 m, like Santa). Each boot stands on the ground (y = 0 is the bottom of the tread),
+    // toe towards +x, the leg centred on x = 0, the top of the leg at BOOT_TOP.
+    const BOOT_COLOURS = [0x9e1b1b, 0xc9921c, 0x1f2d52]; // deep red, mustard, navy
+    const BOOT_POSES = [{ yaw: -0.5, dz: 0 }, { yaw: -0.78, dz: 0.3 }, { yaw: -0.3, dz: -0.22 }]; // so no two stand alike
     const BOOT_SPACING = 1.75;
-    const bootSole = new THREE.MeshStandardMaterial({ color: 0x2b2b2b, roughness: 0.8 });
-    const bootInside = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 1 });
-    const bootBand = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.4 });
-    // a welly standing on the ground (y = 0 is the bottom of the sole), toe towards +x
+    const BOOT_BASE = 0.12, BOOT_TOP = 1.3;
+
+    // a smooth curve through [y, value] pairs (monotone cubic, so no wobbles between them), read as value(y)
+    function profile(pts) {
+      const n = pts.length, d = [], m = [];
+      for (let i = 0; i < n - 1; i++) d.push((pts[i + 1][1] - pts[i][1]) / (pts[i + 1][0] - pts[i][0]));
+      m[0] = d[0];
+      m[n - 1] = d[n - 2];
+      for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
+      for (let i = 0; i < n - 1; i++) {
+        if (d[i] === 0) { m[i] = m[i + 1] = 0; continue; }
+        const a = m[i] / d[i], b = m[i + 1] / d[i], s = a * a + b * b;
+        if (s > 9) { const k = 3 / Math.sqrt(s); m[i] = k * a * d[i]; m[i + 1] = k * b * d[i]; }
+      }
+      return (y) => {
+        y = clamp(y, pts[0][0], pts[n - 1][0]);
+        let i = 0;
+        while (i < n - 2 && y > pts[i + 1][0]) i++;
+        const [y0, v0] = pts[i], [y1, v1] = pts[i + 1], h = y1 - y0, t = (y - y0) / h, t2 = t * t, t3 = t2 * t;
+        return (2 * t3 - 3 * t2 + 1) * v0 + (t3 - 2 * t2 + t) * h * m[i] + (-2 * t3 + 3 * t2) * v1 + (t3 - t2) * h * m[i + 1];
+      };
+    }
+    // the welly seen from the side: back edge (heel, ankle, leg), front edge (toe, instep, leg), and half its width
+    const bootBack = profile([[0.12, -0.33], [0.22, -0.37], [0.4, -0.355], [0.7, -0.32], [1.0, -0.33], [1.3, -0.365]]);
+    const bootFront = profile([[0.12, 0.9], [0.2, 0.95], [0.27, 0.94], [0.33, 0.88], [0.39, 0.77], [0.47, 0.6],
+      [0.56, 0.46], [0.66, 0.36], [0.8, 0.32], [1.0, 0.33], [1.3, 0.37]]);
+    const bootWidth = profile([[0.12, 0.27], [0.25, 0.3], [0.45, 0.3], [0.7, 0.29], [1.0, 0.3], [1.3, 0.33]]);
+
+    // the boot cut across at height y, as [x, z] points (Vector2), starting at the heel so the seam is out of sight.
+    // Low down it is a footprint (long, widest towards the toe), higher up the round leg. inset > 0 shrinks it.
+    function bootRing(y, inset = 0, N = 64) {
+      const xb = bootBack(y) + inset, xf = bootFront(y) - inset, w = bootWidth(y) - inset;
+      const cx = (xf + xb) / 2, hl = (xf - xb) / 2;
+      const foot = clamp((hl - 0.4) / 0.2, 0, 1); // 0 = round leg, 1 = long foot
+      return Array.from({ length: N }, (_, i) => {
+        const a = Math.PI + (i / N) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
+        const x = cx + hl * Math.sign(c) * Math.abs(c) ** 0.85; // a little squarer than an ellipse
+        const k = (x - xb) / (xf - xb);                          // 0 at the heel .. 1 at the toe
+        return new THREE.Vector2(x, w * Math.sign(s) * Math.abs(s) ** 0.85 * (1 + foot * (0.18 * k - 0.1)));
+      });
+    }
+    // one smooth skin through rings stacked at the given heights (seam column doubled, its normals averaged)
+    function bootSkin(levels, inset = 0, N = 64) {
+      const pos = [], uv = [], index = [], W = N + 1;
+      levels.forEach((y) => {
+        const ring = bootRing(y, inset, N);
+        for (let i = 0; i <= N; i++) {
+          const p = ring[i % N];
+          pos.push(p.x, y, p.y);
+          uv.push(i / N, y);
+        }
+      });
+      for (let j = 0; j < levels.length - 1; j++) {
+        for (let i = 0; i < N; i++) {
+          const a = j * W + i, b = a + 1, c = a + W, d = c + 1;
+          index.push(a, c, b, b, c, d);
+        }
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      geo.setIndex(index);
+      geo.computeVertexNormals();
+      const nrm = geo.attributes.normal, v = new THREE.Vector3();
+      for (let j = 0; j < levels.length; j++) {
+        const a = j * W, b = a + N;
+        v.set(nrm.getX(a) + nrm.getX(b), nrm.getY(a) + nrm.getY(b), nrm.getZ(a) + nrm.getZ(b)).normalize();
+        nrm.setXYZ(a, v.x, v.y, v.z);
+        nrm.setXYZ(b, v.x, v.y, v.z);
+      }
+      return geo;
+    }
+    // a flat outline (ring points) as a slab from y = 0 up to `height`, with rounded edges
+    function bootSlab(ring, height, bevel) {
+      const geo = new THREE.ExtrudeGeometry(new THREE.Shape(ring.map((p) => new THREE.Vector2(p.x, -p.y))), {
+        depth: Math.max(0.001, height - 2 * bevel), bevelEnabled: true, bevelThickness: bevel, bevelSize: bevel * 0.7, bevelSegments: 3, curveSegments: 1,
+      });
+      return geo.rotateX(-Math.PI / 2).translate(0, bevel, 0);
+    }
+    // a closed tube following a ring at height y
+    const bootTube = (ring, y, radius) =>
+      new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ring.map((p) => new THREE.Vector3(p.x, y, p.y)), true), 160, radius, 8, true);
+    const insidePoly = (pts, x, z) => {
+      let c = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const a = pts[i], b = pts[j];
+        if ((a.y > z) !== (b.y > z) && x < ((b.x - a.x) * (z - a.y)) / (b.y - a.y) + a.x) c = !c;
+      }
+      return c;
+    };
+
+    // the shapes, built once and shared by all three boots
+    const BOOT_GEO = (() => {
+      const levels = [
+        ...Array.from({ length: 48 }, (_, i) => BOOT_BASE + i * 0.012), // the foot, finely (toe and instep curve fast)
+        ...Array.from({ length: 16 }, (_, i) => 0.7 + i * 0.04),        // the leg, up to BOOT_TOP
+      ];
+      const footprint = bootRing(BOOT_BASE, -0.02);
+      // tread: chevron lugs under the forefoot; the arch between them and the heel stays clear of the ground
+      const lugBase = new RoundedBoxGeometry(0.06, 0.045, 0.085, 2, 0.015);
+      const lugArea = bootRing(BOOT_BASE, 0.05), lugs = [];
+      for (let x = 0.16; x < 0.9; x += 0.085) {
+        for (let z = -0.3; z <= 0.3; z += 0.105) {
+          if (insidePoly(lugArea, x, z)) lugs.push(lugBase.clone().rotateY(z > 0 ? 0.5 : -0.5).translate(x, 0.0225, z));
+        }
+      }
+      // the heel block: the back of the footprint, up to a straight front edge
+      const heelRing = bootRing(BOOT_BASE, 0), H = heelRing.length / 2;
+      const heel = [...heelRing.slice(H), ...heelRing.slice(0, H)].filter((p) => p.x < -0.02);
+      const top = BOOT_TOP;
+      return {
+        body: bootSkin(levels),
+        lining: bootSkin(levels.filter((y) => y >= 0.6), 0.03),
+        floor: new THREE.ShapeGeometry(new THREE.Shape(bootRing(0.62, 0.03).map((p) => new THREE.Vector2(p.x, -p.y))))
+          .rotateX(-Math.PI / 2).translate(0, 0.62, 0),
+        sole: bootSlab(footprint, 0.11, 0.025).translate(0, 0.035, 0),
+        heel: bootSlab(heel, 0.045, 0.012),
+        lugs: mergeGeometries(lugs),
+        foxing: bootTube(bootRing(0.15, -0.005), 0.15, 0.022), // the strip where the sole meets the boot
+        rim: bootTube(bootRing(top, 0.012), top, 0.027),         // rolled edge round the top
+        tab: new RoundedBoxGeometry(0.035, 0.17, 0.12, 2, 0.015).rotateZ(0.15).translate(bootBack(top) + 0.005, top + 0.01, 0), // pull tab
+      };
+    })();
+
+    // natural rubber: semi-matte, a soft sheen, a faint grain
+    const rubberTex = canvasTexture(256, (g, s) => {
+      g.fillStyle = '#808080';
+      g.fillRect(0, 0, s, s);
+      for (let i = 0; i < 14000; i++) {
+        const v = 110 + Math.floor(rand() * 40);
+        g.fillStyle = `rgba(${v},${v},${v},0.5)`;
+        g.beginPath();
+        g.arc(rand() * s, rand() * s, 0.6 + rand() * 1.4, 0, Math.PI * 2);
+        g.fill();
+      }
+    });
+    rubberTex.wrapS = rubberTex.wrapT = THREE.RepeatWrapping;
+    rubberTex.repeat.set(8, 4);
+    const bootSole = new THREE.MeshStandardMaterial({ color: 0x1c1c1c, roughness: 0.85, bumpMap: rubberTex, bumpScale: 0.25 });
+    const bootTrim = new THREE.MeshPhysicalMaterial({ color: 0x151515, roughness: 0.45, clearcoat: 0.4, clearcoatRoughness: 0.4 });
+    const bootLining = new THREE.MeshStandardMaterial({ color: 0x2a2622, roughness: 1, bumpMap: fabricTex, bumpScale: 0.3, side: THREE.BackSide });
+    const bootFloor = new THREE.MeshStandardMaterial({ color: 0x141210, roughness: 1, side: THREE.DoubleSide });
     function makeBoot(colour) {
-      const rubber = new THREE.MeshPhysicalMaterial({ color: colour, roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.15 });
+      const rubber = new THREE.MeshPhysicalMaterial({
+        color: colour, roughness: 0.5, clearcoat: 0.3, clearcoatRoughness: 0.45,
+        sheen: 0.4, sheenColor: C(colour).lerp(C(0xffffff), 0.4), sheenRoughness: 0.5,
+        bumpMap: rubberTex, bumpScale: 0.15,
+      });
       const boot = new THREE.Group();
-      const part = (geo, m, pos, scale = [1, 1, 1]) => {
+      const G = BOOT_GEO;
+      for (const [geo, m] of [[G.body, rubber], [G.rim, rubber], [G.tab, rubber], [G.lining, bootLining], [G.floor, bootFloor],
+        [G.sole, bootSole], [G.heel, bootSole], [G.lugs, bootSole], [G.foxing, bootTrim]]) {
         const mesh = new THREE.Mesh(geo, m);
-        mesh.position.set(...pos);
-        mesh.scale.set(...scale);
         mesh.castShadow = true;
         boot.add(mesh);
-      };
-      part(new RoundedBoxGeometry(1.3, 0.14, 0.64, 3, 0.05), bootSole, [0.24, 0.07, 0]);             // sole
-      part(new THREE.SphereGeometry(0.34, 28, 18), rubber, [0.36, 0.3, 0], [1.55, 0.85, 0.92]);     // toe
-      part(new THREE.CylinderGeometry(0.33, 0.31, 1.15, 32), rubber, [0, 0.715, 0]);                // leg
-      part(new THREE.CylinderGeometry(0.338, 0.338, 0.09, 32), bootBand, [0, 1.1, 0]);              // white stripe
-      part(new THREE.TorusGeometry(0.33, 0.04, 10, 32).rotateX(Math.PI / 2), rubber, [0, 1.29, 0]); // rim
-      part(new THREE.CircleGeometry(0.3, 32).rotateX(-Math.PI / 2), bootInside, [0, 1.295, 0]);     // the opening
-      boot.rotation.y = -0.5; // toe turned a little towards the camera
+      }
       return boot;
     }
     const bootGroup = new THREE.Group();
@@ -4609,7 +4751,24 @@
     // or, on a wrong number, bootsWait (oops) -> bootsAgain (each boot hops as it is counted out loud) -> boots again.
     // After the last stage: bootsDone.
     const BOOT_STAGES = 3;
-    const BOOT_DROP = 0.7, BOOT_FALL = 0.6, BOOT_HOP = 0.9; // seconds: between two drops, one fall, between counted hops
+    const BOOT_DROP = 0.7, BOOT_HOP = 0.9; // seconds: between two drops, between counted hops
+    // a real drop: let go from DROP_H, falls under gravity, one small rubbery bounce, then a tip-and-settle wobble
+    const DROP_H = 4.5, GRAVITY = 9.8, BOUNCE = 0.25, DROP_TILT = 0.12;
+    const FALL_T = Math.sqrt((2 * DROP_H) / GRAVITY), HOP_V = BOUNCE * GRAVITY * FALL_T, HOP_T = (2 * HOP_V) / GRAVITY;
+    const BOOT_FALL = FALL_T + HOP_T + 0.5; // until it has stopped rocking
+    function bootDrop(b, s) { // s: seconds since this boot was let go
+      if (s < 0) { b.position.y = 99; return; } // out of sight until its turn
+      if (s < FALL_T) {
+        b.position.y = DROP_H - 0.5 * GRAVITY * s * s;
+        b.rotation.z = DROP_TILT;
+        return;
+      }
+      const after = s - FALL_T;
+      b.position.y = after < HOP_T ? HOP_V * after - 0.5 * GRAVITY * after * after : 0;
+      b.rotation.z = DROP_TILT * Math.exp(-after * 5) * Math.cos(after * 14);
+      const hits = after < HOP_T ? 1 : 2;
+      while (b.userData.hits < hits) sfx.plonk(b.userData.hits++ ? 0.4 : 1);
+    }
     const boots = { stage: 0, ready: false };
     const bootWord = (n) => `${n} ${n === 1 ? 'boot' : 'boots'}`;
     const askBoots = (text = `${KID_NAME}, how many boots can you see?`) => {
@@ -4628,9 +4787,9 @@
       bootGroup.scale.setScalar(Math.min(1, camera.aspect)); // narrow screens get smaller boots, so three still fit
       bootList.forEach((b, i) => {
         b.visible = i < n;
-        b.position.set((i - (n - 1) / 2) * BOOT_SPACING, 99, 0); // up out of sight until it drops
-        b.rotation.z = 0;
-        b.userData.landed = false;
+        b.position.set((i - (n - 1) / 2) * BOOT_SPACING, 99, BOOT_POSES[i].dz); // up out of sight until it drops
+        b.rotation.set(0, BOOT_POSES[i].yaw, 0); // toe turned towards the camera, each boot a bit differently
+        b.userData.hits = 0;
       });
       quiz = { digit: n, asked: 0, talking: false };
       phase = 'bootsIn';
@@ -4641,28 +4800,22 @@
     function updateBoots(t) {
       const n = boots.stage, shown = bootList.slice(0, n);
       if (phase === 'bootsIn') {
-        shown.forEach((b, i) => {
-          const k = clamp((t - 0.3 - i * BOOT_DROP) / BOOT_FALL, 0, 1);
-          b.position.y = k > 0 ? 7 * (1 - easeOutBounce(k)) : 99; // out of sight until its turn
-          if (k > 0.36 && !b.userData.landed) {
-            b.userData.landed = true;
-            sfx.thud();
-          }
-        });
-        if (t > 0.3 + (n - 1) * BOOT_DROP + BOOT_FALL + 0.4) {
+        shown.forEach((b, i) => bootDrop(b, t - 0.3 - i * BOOT_DROP));
+        if (t > 0.3 + (n - 1) * BOOT_DROP + BOOT_FALL + 0.3) {
+          shown.forEach((b) => { b.position.y = 0; b.rotation.z = 0; });
           phase = 'boots';
           phaseTime = 0;
           askBoots();
         }
       } else if (phase === 'boots') {
-        // waiting for the answer: the boots wiggle a little
-        shown.forEach((b, i) => { b.rotation.z = Math.sin(t * 3 + i * 1.3) * 0.05; });
+        // waiting for the answer: real boots stand still
         if (!quiz.talking && t - quiz.asked > 15) askBoots();
       } else if (phase === 'bootsAgain') {
         // counting together: each boot hops as its number is said
         shown.forEach((b, i) => {
-          const k = clamp((t - 0.3 - i * BOOT_HOP) / 0.4, 0, 1);
-          b.position.y = Math.sin(Math.PI * k) * 0.6;
+          const k = clamp((t - 0.3 - i * BOOT_HOP) / 0.35, 0, 1);
+          b.position.y = 4 * k * (1 - k) * 0.3; // a short hop, up and down like a thrown thing
+          if (k === 1 && b.userData.counted === true) { b.userData.counted = 'landed'; sfx.plonk(0.5); }
           if (k > 0 && !b.userData.counted) {
             b.userData.counted = true;
             sfx.pop(i * 2);
@@ -4677,7 +4830,7 @@
         }
       } else if (phase === 'bootsYes' || phase === 'bootsDone') {
         // happy hops, all together, dying down
-        shown.forEach((b, i) => { b.position.y = Math.abs(Math.sin(t * 6 + i * 0.6)) * 0.35 * Math.max(0, 1 - t / 2.5); });
+        shown.forEach((b, i) => { b.position.y = Math.abs(Math.sin(t * 8 + i * 0.6)) * 0.18 * Math.max(0, 1 - t / 2); });
         if (phase === 'bootsYes' && boots.ready && t > 2) startBoots(n + 1);
       }
     }
